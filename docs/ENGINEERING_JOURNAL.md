@@ -89,13 +89,17 @@ Real servers, one Apple silicon Mac:
 | mlx-lm 0.31.3, mlx 0.32.0 | SmolLM 135M | 2 runs: the same token in all 300 draws, for all 5 settings tested |
 | mlx-lm 0.32.2, mlx 0.33.0 | SmolLM 135M | 1 run: sampler `ok`; logprobs name the wrong token |
 
-All of these were made after the review in section 7. Ollama's source for 0.40.25, the
+All of these were made after the review in section 7; one message and the crash guard changed later. Ollama's source for 0.40.25, the
 newest release that day, still has no `top_k` or `min_p` in its OpenAI request; that version was not run.
 
 Tests:
 
 ```text
-@TESTS@
+At d880f20, on a busy machine:
+macOS 27, Python 3.10    90 passed in 134.30s
+macOS 27, Python 3.12    90 passed in 89.91s
+macOS 27, Python 3.14    90 passed in 108.09s
+Debian container on Linux 6.8 (arm64), Python 3.12    90 passed in 279.00s
 ```
 
 Before the review, to see whether the tests notice, seven protections were removed one at a time in a copy: the `top_p` placement, the
@@ -104,9 +108,11 @@ the rule for answers without a token. The tests failed each time.
 
 ## 7. Independent review
 
-An independent review of commit `ecc0a64`, with its own sampler, made it accuse correct servers. Each
-reproduction became a test before the code was changed; 33 of 84 tests failed then. The exception is drift: its server
-test passed before the change too, because the fault needs luck. There `tools/measure.py` has the evidence.
+An independent review of commit `ecc0a64`, with its own sampler, made it accuse correct servers. The
+accusations, crashes and missing guards became tests before the code was changed; 33 of 84 tests failed then. There are
+exceptions. The server test for drift passed before the change too, because the fault needs luck; `tools/measure.py`
+has the evidence there. The tests for `IGNORED` and for the penalty note were written with the change. The test for a
+fixed seed was rewritten after the wrong turn below.
 
 | Finding | Change |
 |---|---|
@@ -123,6 +129,9 @@ test passed before the change too, because the fault needs luck. There `tools/me
 **A wrong turn in the fix.** The first version sent another seed with every request. That would have hidden a sampler
 that is stuck only as long as nobody sends a seed, which is what most users do. Draws are now made without a seed first.
 mlx-lm 0.31.3 stays stuck with other seeds too.
+
+**Not confirmed on a real server:** two likely tokens with one text, names in raw bytes, and one seed for every
+request. These were seen on the test server only.
 
 ## 8. Not proven
 
