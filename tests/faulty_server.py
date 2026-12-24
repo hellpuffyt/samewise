@@ -34,8 +34,10 @@ FAULTS = {
     "logprobs_depend_on_count",
     "names_the_likeliest_token",
     "names_the_likeliest_token_in_raw_bytes",
+    "draws_any_token",
 }
 UNCLEAR = {
+    "starts_from_its_seed_and_drifts",
     "starts_every_request_from_its_seed",
     "often_stops_at_once",
     "always_thinks_first",
@@ -88,6 +90,9 @@ def softmax(logits):
     return {i: w / total for i, w in weights.items()}
 
 
+BETWEEN = softmax({i: v for i, (_, _, v) in enumerate(VOCABULARY)})[0]
+
+
 class Model:
     def __init__(self, behavior="correct", seed=1):
         assert behavior in FAULTS | HARMLESS | AMBIGUOUS | UNCLEAR, behavior
@@ -123,7 +128,7 @@ class Model:
         if does == "near_tie_at_the_top":
             first, second = sorted(logits, key=lambda i: -logits[i])[:2]
             logits[second] = logits[first] - 0.001
-        if does in ("drift", "near_tie_at_the_top"):
+        if does in ("drift", "near_tie_at_the_top", "starts_from_its_seed_and_drifts"):
             logits = {i: v + self.random.uniform(-0.03, 0.03) for i, v in logits.items()}
         if few := SHAPES.get(does):
             rest = len(logits) - len(few)
@@ -153,8 +158,12 @@ class Model:
                 logits = {i: v / temperature for i, v in self.filters(logits, body).items()}
             final = softmax(logits)
             draw = 0.5 if does == "same_token_every_time" else self.random.random()
-            if does == "starts_every_request_from_its_seed":
-                draw = random.Random(body.get("seed", 7)).random()
+            if does.startswith("starts_"):
+                # The drifting one starts between the first two tokens, so that drift moves it from one to the other.
+                fixed = random.Random(7).random() if does == "starts_every_request_from_its_seed" else BETWEEN
+                draw = random.Random(body["seed"]).random() if "seed" in body else fixed
+            if does == "draws_any_token":
+                final = dict.fromkeys(final, 1 / len(final))
             for pick, p in final.items():  # noqa: B007
                 draw -= p
                 if draw <= 0:

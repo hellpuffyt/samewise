@@ -62,9 +62,10 @@ If the server wants a key, put it in the environment variable `SAMEWISE_API_KEY`
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Nothing wrong was found. Read the lines that say `unclear` or `refused`: those were not tested. |
-| 1 | At least one check is `WRONG` or `IGNORED`. |
-| 2 | No verdict: no server, no logprobs, a mistyped address, a broken answer, or a model that always starts with the same word. |
+| 0 | Nothing wrong was found, and at least one setting was tested. Read the lines that say `unclear` or `refused`: those were not tested. |
+| 1 | At least one check is `WRONG`. |
+| 2 | No verdict: no server, no logprobs, a mistyped address, a broken answer, a model that always starts with the same word, or every setting is `unclear` or `refused`. |
+| 3 | At least one check is `IGNORED`, and none is `WRONG`. |
 
 ### What it checks
 
@@ -111,7 +112,7 @@ And this is a server where nothing was found, llama-server with the same model f
 - **It tests the first token only**, in chat format, without streaming, with logprobs switched on. A fault that
   shows up later in the text, or only without logprobs, is missed.
 - **It does not find small errors.** With 300 draws, temperature 0.6 instead of 0.5 was found in 49% of
-  simulated runs, 0.55 in 3%.
+  simulated runs, 0.55 in 3%. That is for one set of odds; other models and prompts give other figures.
 - **It cannot tell why.** A repetition penalty or another default you did not switch off also bends the odds, and
   the setting it then names may not be the one at fault. A fixed seed on the server can look like a stuck sampler.
 - **It trusts the logprobs.** If the model itself computes wrong numbers, sampling can still agree with them.
@@ -141,7 +142,7 @@ pip install -e '.[dev]'
 pytest
 ```
 
-The tests start a server with known odds. Each of 12 planted faults must be reported, 11 of them with only the right
+The tests start a server with known odds. Each of 13 planted faults must be reported, 12 of them with only the right
 check blamed; a hidden repetition penalty cannot be told from a wrong temperature. 14 correct but awkward servers must
 not be accused, and 6 more where `unclear` is allowed. Broken and hostile answers must end in exit code 2. Each of
 these is one fixed random run; [docs/method.md](docs/method.md) has the rates. CI runs them on Linux and macOS.

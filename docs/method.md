@@ -5,7 +5,9 @@
 The server lists the likeliest first tokens with their logprobs, at temperature 1 with all filters off. For a
 temperature T, the share of token *i* among the listed ones is `p_i^(1/T)`, divided by the sum of these. That
 needs no knowledge of the unlisted tokens: their total weight at T is unknown, but it does not change the ratios
-between listed ones. Draws of unlisted tokens are left out of the comparison.
+between listed ones. Draws of unlisted tokens are left out of that comparison.
+At temperature 1 their share is known, so more of them than the logprobs leave room for, with 0.1 allowed, is `WRONG`.
+Fewer is not, because servers drop unlikely tokens. Under `top_k`, `min_p` and `top_p` they count as ruled out.
 
 A chi-square test compares shares and counts. Tokens with fewer than 5 expected draws are put together.
 
@@ -20,7 +22,7 @@ A chi-square test compares shares and counts. Tokens with fewer than 5 expected 
 | Two tokens can have the same text. | Applies the temperature to each one and adds up the results. If such a pair is on both sides of a cut, it is left out. If too little is left, the check is `unclear`. |
 | Some servers write token names in another way than the text: `Ġ` for a space, `Ãī` for `É`, `<0xF0>`, or `token_id:15043`. | Compares names with names. `logprob names` is `WRONG` only on proof: one name came with several texts, or the text is the name of another listed token. |
 | One fixed seed on the server makes every draw the same token. | Repeats such a check with another seed in every request. If the draws then fit, it is `unclear`: that server and one with a stuck sampler look the same from outside. |
-| Chance. | Reports only what two separate sets of 300 draws both show at p < 0.001, or with 5 or more ruled-out draws. |
+| Chance, or a fixed seed together with logprobs that move. | Reports only what two separate sets of 300 draws both show at p < 0.001, or with 5 or more ruled-out draws. In the second set every request has another seed, unless the server refuses seeds. |
 
 ## Measured error rates
 
@@ -43,6 +45,8 @@ Runs in which a correct server was reported, over all of `temperature` 1, 0.5 an
 
 No case in 200 runs still allows a rate of about 1.5%, none in 126 about 2.4%, and none in 41 about 7%. `--draws` stops
 at 1000 as a precaution: with more draws, rounding differences themselves become significant. A server whose logprobs move by more than 0.1 can be accused.
+That includes a steady shift between the single reference request and the draws, which run four at a time: at the
+default 300 draws a shift of 0.125 is too small to matter, at 1000 it can be enough.
 
 Runs in which a wrong temperature was found, of 300, with wide gaps and no movement:
 

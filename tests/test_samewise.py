@@ -21,6 +21,7 @@ from samewise.cli import (
     main,
     name,
     plain,
+    prepare,
     report,
     run,
 )
@@ -42,6 +43,7 @@ BLAMED = {
     "logprobs_depend_on_count": {VALUES},
     "names_the_likeliest_token": {NAMES},
     "names_the_likeliest_token_in_raw_bytes": {NAMES},
+    "draws_any_token": {T1, T05, T15, TOP_K, TOP_P, MIN_P},
 }
 
 
@@ -116,6 +118,49 @@ def test_a_fixed_seed_is_not_called_a_fault(start):
     assert sum("unless a seed is sent" in c.get("note", "") for c in checks) == 6
 
 
+def test_a_fixed_seed_with_drift_is_not_called_a_fault(start):
+    server = Server(start("starts_from_its_seed_and_drifts"), None, 30)
+    _, _, listed = prepare(server, PROMPTS)
+    check = check_draws(server, PROMPTS[0], listed, 300, {"temperature": 1}, None)
+    assert len([t for t in check["tokens"] if t["drawn"]]) > 1, "the draw must move for this test to mean anything"
+    assert check["verdict"] == "unclear", check
+
+
+UNLISTED = [("a", 0.5), ("b", 0.3), ("c", 0.1)]
+
+
+@pytest.mark.parametrize(
+    ("counts", "keep", "verdict"),
+    [
+        (Counter(a=5, b=3, c=1, other=291), None, "WRONG"),
+        (Counter(a=150, b=90, c=30, other=30), None, "ok"),
+        (Counter(a=138, b=84, c=28, other=50), None, "ok"),  # odd, but within a drift of 0.1 and chance
+        (Counter(a=150, b=90, c=30, other=30), 2, "IGNORED"),
+        (Counter(a=5, b=3, other=292), 2, "WRONG"),
+        (Counter(a=185, b=113, other=2), 2, "unclear"),
+        (Counter({"a": 5, "b": 3, "c": 1, "?": 291}), None, "unclear"),  # names that cannot be compared
+    ],
+)
+def test_draws_that_the_server_did_not_list(counts, keep, verdict):
+    assert judge(UNLISTED, counts, keep, 1)[0] == verdict
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "code"),
+    [
+        ({"logprob values": "ok", "temperature=1": "unclear"}, 2),
+        ({"logprob values": "unclear", "temperature=1": "ok"}, 0),
+        ({"temperature=1": "ok", "top_k=2": "IGNORED"}, 3),
+        ({"temperature=1": "WRONG", "top_k=2": "IGNORED"}, 1),
+    ],
+)
+def test_exit_codes(monkeypatch, verdicts, code):
+    checks = [{"check": name, "verdict": verdict} for name, verdict in verdicts.items()]
+    monkeypatch.setattr("samewise.cli.Server", lambda *_: None)
+    monkeypatch.setattr("samewise.cli.run", lambda *_: {"checks": checks})
+    assert main(["http://127.0.0.1:9", "--json"]) == code
+
+
 @pytest.mark.parametrize("behavior", sorted(AMBIGUOUS))
 @pytest.mark.parametrize("n", [300, 1000])
 def test_an_ambiguous_server_is_not_accused(start, behavior, n):
@@ -144,12 +189,12 @@ def test_a_hidden_penalty_contradicts_the_logprobs(start):
     result = run(Server(start("repeats_the_prompt_penalty"), None, 30), PROMPTS, 300)
     assert T1 in wrong(result)
     text = report(result, False)
-    assert text.count("A penalty or another default of the server") == text.count("\nWRONG") > 0
+    assert text.count("Also possible: a penalty") == text.count("\nWRONG") > 0
     assert set(BLAMED) | {"repeats_the_prompt_penalty"} == FAULTS
 
 
 def test_command_line_reports_an_ignored_setting(start, capsys):
-    assert main([start("ignores_top_k")]) == 1
+    assert main([start("ignores_top_k")]) == 3
     out = capsys.readouterr().out
     assert "tokens this setting rules out" in out
     assert "Does the server support it?" in out and "WRONG" not in out

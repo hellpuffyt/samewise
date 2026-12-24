@@ -74,7 +74,7 @@ Each of these was an accusation of a correct server, or of the wrong part. Each 
 | `top_p` together with a temperature | Not tested. Engines differ in the order, and neither order is wrong |
 | Many tokens per request | Rejected. One token is simple to explain and enough for every fault seen so far |
 | A setting that the server refuses | `refused`, not `WRONG`. A refusal is honest |
-| A setting that has no effect | `IGNORED`, with exit code 1. The user wants to know, but the server may never have promised it |
+| A setting that has no effect | `IGNORED`, with an exit code of its own, 3. The user wants to know, but the server may never have promised it |
 | Seeds, determinism, streaming, leaks, caching | Left out. llmprobe covers most of it |
 | Redirects | Not followed, because Python would send the API key along |
 
@@ -133,7 +133,19 @@ mlx-lm 0.31.3 stays stuck with other seeds too.
 **Not confirmed on a real server:** two likely tokens with one text, names in raw bytes, and one seed for every
 request. These were seen on the test server only.
 
-## 8. Not proven
+## 8. Second review
+
+It was interrupted before its measurements, at commit `70c959e`. What it had found so far, each with a test that failed
+first:
+
+- An API key that ends in a line break was printed in an error. So was one sent back in a status line, as a model
+  name, or cut in half at the end of a long error text. Everything printed now goes through one filter.
+- `IGNORED` and `WRONG` had the same exit code.
+- A server that draws any token at random was not `WRONG` at `temperature=1`. With `ok` for the two logprob checks and
+  `unclear` for everything else, the exit code would have been 0. Unlisted draws are counted now, and logprob checks alone are not enough for a 0.
+- A fixed seed whose draw drifts between two tokens was `WRONG`. The second set of draws always has other seeds now.
+
+## 9. Not proven
 
 - vLLM, SGLang, LM Studio, NVIDIA and AMD hardware, large models and speculative decoding were not tried.
 - Error rates come from simulated draws with three sets of odds, and one set for the faults that are found.
