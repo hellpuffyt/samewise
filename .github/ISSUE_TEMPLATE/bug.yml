@@ -1,0 +1,24 @@
+name: Wrong verdict
+description: samewise accused a correct server, missed a fault, or failed
+labels: [bug]
+body:
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of samewise --json
+      description: Remove private addresses and model names first.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should it have said, and how do you know?
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server
+      description: Name, version and start command, and the hardware it runs on.
+    validations:
+      required: true
