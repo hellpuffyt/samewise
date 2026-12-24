@@ -37,6 +37,7 @@ NEUTRAL: tuple[dict[str, float], ...] = (
 ALPHA = 0.001  # must be beaten twice, by two separate sets of draws
 DRIFT = 0.1  # nats; llama-server moved a listed token by up to 0.06 between identical requests
 WORKERS = 4
+AGAIN = "wrong once, not when repeated"
 FAULTY = ("WRONG", "IGNORED")
 LARGEST_REPLY = 8_000_000  # bytes
 COLORS = {"WRONG": "31;1", "IGNORED": "33;1", "ok": "32", "unclear": "33;1", "refused": "33;1"}
@@ -315,19 +316,20 @@ def check_draws(
     try:
         verdict, facts = look()
         if facts.get("always"):  # a frozen sampler, or a server started with a fixed seed? Other seeds may tell
+            note = "every draw is the same token unless a seed is sent: a fixed seed, or a stuck sampler"
             try:
                 verdict, facts = look(seeded=True)
                 facts["seeds"] = "Other seeds in the requests did not help."
             except Refused:
+                note = AGAIN
                 verdict, facts = look()
                 facts["seeds"] = "The server refuses a seed in the request."
             if verdict not in FAULTY:
-                note = "every draw is the same token unless a seed is sent: a fixed seed, or a stuck sampler"
                 return result | facts | {"verdict": "unclear", "note": note}
         elif verdict in FAULTY:  # chance and a one-time hiccup do not repeat
             verdict, facts = look()
             if verdict not in FAULTY:
-                return result | facts | {"verdict": "unclear", "note": "wrong once, not when repeated"}
+                return result | facts | {"verdict": "unclear", "note": AGAIN}
     except Refused as refusal:
         return result | {"verdict": "refused", "note": str(refusal)}
     return result | {"verdict": verdict} | facts
@@ -446,7 +448,7 @@ def explain(check: Mapping[str, Any]) -> tuple[str, list[str]]:
     if token := check["always"]:
         share = next((f"{t['expected']:.0%}" for t in check["tokens"] if t["token"] == token), "rare")
         return f"all {check['draws']} draws are the same token, {token[:13]} (should be {share})", [
-            f"{check['seeds']} A fixed seed on the server can also cause this."
+            f"{check.get('seeds', '')} A fixed seed on the server can also cause this.".strip()
         ]
     if check["ruled_out"]:
         line = f"{check['ruled_out']} of {check['draws']} draws are tokens this setting rules out"
@@ -516,6 +518,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         server = Server(url, args.model, args.timeout)
         result = run(server, (args.prompt,) if args.prompt else PROMPTS, args.draws)
+        color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+        print(json.dumps(result, indent=2) if args.json else report(result, color))
     except (Unusable, Refused) as error:
         print(f"samewise: {safe(error)}", file=sys.stderr)
         return 2
@@ -524,7 +528,5 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:  # exit code 1 means a fault in the server, so a fault in here must not use it
         print(f"samewise: unexpected {type(error).__name__}: {safe(error)}", file=sys.stderr)
         return 2
-    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
-    print(json.dumps(result, indent=2) if args.json else report(result, color))
     verdicts = {check["verdict"] for check in result["checks"]}
     return 1 if verdicts & set(FAULTY) else 0 if "ok" in verdicts else 2

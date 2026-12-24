@@ -4,11 +4,26 @@ import random
 import subprocess
 import sys
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 from faulty_server import AMBIGUOUS, FAULTS, HARMLESS, VOCABULARY, serve, softmax
 
-from samewise.cli import DRIFT, PROMPTS, Server, Unusable, judge, main, name, report, run
+from samewise.cli import (
+    DRIFT,
+    PROMPTS,
+    Refused,
+    Server,
+    Unusable,
+    check_draws,
+    explain,
+    judge,
+    main,
+    name,
+    plain,
+    report,
+    run,
+)
 from samewise.stats import at_temperature, chi2_tail, cut, fit
 
 T1, T05, T15 = "temperature=1", "temperature=0.5", "temperature=1.5"
@@ -58,6 +73,41 @@ def test_a_correct_server_is_not_accused(start, behavior):
     verdicts = [c["verdict"] for c in result["checks"]]
     assert len(verdicts) == 8
     assert verdicts.count("ok") == (6 if behavior == "strict_openai" else 8), result["checks"]
+
+
+def looks(monkeypatch, *drawn):
+    """check_draws on these draws, one Counter or exception for each look."""
+    left = list(drawn)
+
+    def draw(*args):
+        now = left.pop(0)
+        if isinstance(now, Exception):
+            raise now
+        return [(token, plain(json.loads(token))) for token in now.elements()]
+
+    monkeypatch.setattr("samewise.cli.draw", draw)
+    listed = [('"a"', 0.5), ('"b"', 0.3), ('"c"', 0.1)]
+    return check_draws(SimpleNamespace(texts={}), "", listed, 300, {"temperature": 1}, None)
+
+
+STUCK, FITS = Counter({'"z"': 300}), Counter({'"a"': 167, '"b"': 100, '"c"': 33})
+
+
+def test_stuck_only_in_the_second_look_can_be_reported(monkeypatch):
+    check = looks(monkeypatch, Counter({'"c"': 299, '"a"': 1}), STUCK)
+    assert check["verdict"] == "WRONG"
+    assert "A fixed seed" in explain(check)[1][0]
+
+
+def test_a_refused_seed_is_not_said_to_have_helped(monkeypatch):
+    check = looks(monkeypatch, STUCK, Refused("no seed"), FITS)
+    assert (check["verdict"], check["note"]) == ("unclear", "wrong once, not when repeated")
+
+
+def test_a_crash_while_printing_is_no_verdict(start, monkeypatch, capsys):
+    monkeypatch.setattr("samewise.cli.report", lambda *_: {}["oops"])
+    assert main([start("correct"), "--draws", "100"]) == 2
+    assert "unexpected KeyError" in capsys.readouterr().err
 
 
 def test_a_fixed_seed_is_not_called_a_fault(start):

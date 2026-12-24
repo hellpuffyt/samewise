@@ -35,14 +35,14 @@ Runs in which a correct server was reported, over all of `temperature` 1, 0.5 an
 | Wide gaps | 0 | 1000 | 0 | 2000 |
 | Wide gaps | 0.1 | 300 | 0 | 200 |
 | Wide gaps | 0.1 | 1000 | 0 | 60 |
-| Every gap 1.27 to 1.38 | 0.1 | 300 | 0 | 200, `min_p` not tested |
-| Every gap 1.27 to 1.38 | 0.1 | 1000 | 0 | 60, `min_p` not tested |
+| Every usable gap 1.27 to 1.32 | 0.1 | 300 | 0 | 200, `min_p` not tested |
+| Every usable gap 1.27 to 1.32 | 0.1 | 1000 | 0 | 60, `min_p` not tested |
 | One gap of 1.52 | 0.1 | 300 | 0 | 200, `min_p` 126 |
 | One gap of 1.52 | 0.1 | 1000 | 0 | 60, `min_p` 41 |
 | Wide gaps | 0.1 | 3000 | 1, `temperature=0.5` | 60 |
 
-No case in 200 runs still allows a rate of about 1.5%. The last row is why `--draws` stops at 1000: with more draws,
-rounding differences themselves become significant. A server whose logprobs move by more than 0.1 can be accused.
+No case in 200 runs still allows a rate of about 1.5%, none in 126 about 2.4%, and none in 41 about 7%. `--draws` stops
+at 1000 as a precaution: with more draws, rounding differences themselves become significant. A server whose logprobs move by more than 0.1 can be accused.
 
 Runs in which a wrong temperature was found, of 300, with wide gaps and no movement:
 
