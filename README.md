@@ -65,7 +65,7 @@ If the server wants a key, put it in the environment variable `SAMEWISE_API_KEY`
 | 1 | At least one check is `WRONG`. |
 | 2 | No verdict: no server, no logprobs, or a model that always starts with the same word. |
 
-## What it checks
+### What it checks
 
 | Check | What must hold |
 |---|---|
@@ -121,11 +121,11 @@ speculative decoding.
 
 ## Comparison with neighbours
 
-Checked on 24 December 2026 by reading their source.
+Checked on 24 December 2026: the source of the first three, the README of the others.
 
 | Tool | What it does | Difference |
 |---|---|---|
-| [llmprobe](https://github.com/ddalcu/llmprobe) | Scores a running server on API conformance, model ability, speed, isolation of parallel requests and cached answers | Much broader, and the better first choice. For sampling it checks that `top_k=1` and a tiny `top_p` act greedy, and leaves `min_p` untested. It does not compare draws with logprobs. |
+| [llmprobe](https://github.com/ddalcu/llmprobe) | Scores a running server on API conformance, model ability, speed, isolation of parallel requests and cached answers | Much broader, and the better first choice. For sampling it checks that `top_k=1` and a tiny `top_p` act greedy, and leaves `min_p` untested. It would report the ignored `top_k` above too, but a frozen sampler passes both. It does not compare draws with logprobs. |
 | [kvfuzz](https://github.com/xapqrt/kvfuzz) | Starts an engine twice and hunts for cache corruption and leaks between requests | Use it for those faults. It works at temperature 0. |
 | [conform](https://github.com/natedemoss/conform) | Compares engines with a reference implementation | Needs the reference. Its logprobs checks are not written yet. |
 | [inference-qa-lab](https://github.com/su0xpj-bastion/inference-qa-lab) | Among other things, chi-square tests of a sampler | Tests its own sampler, not a server. |

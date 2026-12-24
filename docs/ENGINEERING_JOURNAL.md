@@ -15,7 +15,8 @@ npm, crates.io and the web. The source of the nearest tools was read.
   highest logprob and that streamed logprobs equal the others.
 - [kvfuzz](https://github.com/xapqrt/kvfuzz) does both in more depth, on engines that it starts itself.
 - For sampling, llmprobe checks that `top_k=1` repeats itself and that a tiny `top_p` does. Its source says that
-  a behavioural check for `min_p` is not worth the requests.
+  a behavioural check for `min_p` is not worth the requests. So it would also report the `top_k` that Ollama ignores,
+  but a frozen sampler repeats itself and passes both.
 - [conform](https://github.com/natedemoss/conform) plans logprobs checks and has none yet.
 - No tool was found that compares what a server draws with the server's own logprobs.
 
@@ -44,7 +45,7 @@ same Qwen2.5 0.5B file.
 
 - Logprobs did not change with temperature, `top_k` or `top_p`. So they are from before sampling, and comparing
   draws with them directly would accuse a correct server.
-- The same token's logprob moved by up to 0.066 between requests.
+- Listed logprobs moved a little between requests. Measured by token later: up to 0.062 between identical requests.
 - llama-server drew 2 different tokens with `top_k=2`, Ollama drew 26.
 
 ## 4. Wrong turns
@@ -83,7 +84,7 @@ Real servers, one Apple silicon Mac:
 | Server | Model | Result |
 |---|---|---|
 | llama-server build 12359 | Qwen2.5 0.5B | 20 runs, 160 checks, all `ok` |
-| Ollama 0.40.8 | Qwen2.5 0.5B | `top_k` and `min_p` ignored, 6 `ok`, in every run |
+| Ollama 0.40.8 | Qwen2.5 0.5B | `top_k` and `min_p` ignored, 6 `ok`, in the 3 runs made for pictures |
 | mlx-lm 0.31.3, mlx 0.32.0 | SmolLM 135M | The same token in all 300 draws, for all 5 settings tested |
 | mlx-lm 0.32.2, mlx 0.33.0 | SmolLM 135M | Sampler `ok`; logprobs name the wrong token |
 

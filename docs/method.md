@@ -15,7 +15,7 @@ A chi-square test compares shares and counts. Tokens with fewer than 5 expected 
 |---|---|
 | Logprobs can be from before or after temperature and filters. Ollama's are [from before](https://github.com/ollama/ollama/issues/16196). | Takes the reference with everything off, where both are equal. |
 | Engines apply temperature and `top_p` in different orders, with different results. | Tests `top_p`, `top_k` and `min_p` at temperature 1 only, where the order has no effect. |
-| The same request gets slightly different logprobs each time, depending on cache and batch. The largest difference seen between two requests to llama-server was 0.07. | Allows 0.1. Cuts only where the next token is at least 1.25 times less likely. |
+| The same request gets slightly different logprobs each time, depending on cache and batch. In 251 identical requests to llama-server for each of the four prompts, alone and four at a time, a listed token moved by up to 0.06. | Allows 0.1. Cuts only where the next token is at least 1.25 times less likely. |
 | A server drops unlikely tokens first and scales up the rest. Ollama does, with a default `top_k` of 40. The same `top_p` then keeps fewer tokens. | Chooses a `top_p` that means the same before and after, or says `unclear`. |
 | Two tokens can have the same text. | Adds up their odds. For `logprob values` it compares the likelier one. |
 | Some servers leave `Ġ` or `▁` in token names, or trim the answer. | Ignores these when it compares a name with the text. |

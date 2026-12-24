@@ -30,7 +30,7 @@ NEUTRAL: tuple[dict[str, float], ...] = (
     {},
 )
 ALPHA = 0.001  # must be beaten twice, by two separate sets of draws
-DRIFT = 0.1  # nats; a correct llama-server moved by 0.07 between identical requests
+DRIFT = 0.1  # nats; llama-server moved a listed token by up to 0.06 between identical requests
 WORKERS = 4
 COLORS = {"WRONG": "31;1", "ok": "32", "unclear": "33;1", "refused": "33;1"}
 
