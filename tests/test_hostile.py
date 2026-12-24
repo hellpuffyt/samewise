@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from samewise.cli import main
+from samewise.cli import explain, main
 
 ESCAPE = "\x1b[31mX"
 
@@ -128,6 +128,16 @@ def test_a_key_sent_back_as_the_model_name_is_not_printed(monkeypatch, capsys, o
     assert "***" in out and "SECRET" not in out
 
 
+@pytest.mark.parametrize("always", [None, json.dumps(KEY)])
+def test_a_key_sent_back_as_a_token_is_hidden_before_it_is_cut(monkeypatch, always):
+    monkeypatch.setenv("SAMEWISE_API_KEY", KEY)
+    tokens = [{"token": json.dumps(KEY), "expected": 0.5, "drawn": 1.0}]
+    check = {"check": "temperature=1", "verdict": "WRONG", "draws": 300, "ruled_out": 0, "seeds": ""}
+    line, rows = explain(check | {"tokens": tokens, "always": always})
+    assert "sk-" not in line + "".join(rows)
+    assert "***" in line + "".join(rows)
+
+
 def test_a_line_break_after_the_key_is_dropped(raw, monkeypatch):
     server, url = raw(BROKEN["null"])
     monkeypatch.setenv("SAMEWISE_API_KEY", KEY + "\n")
@@ -144,7 +154,15 @@ def test_a_key_that_cannot_be_sent_is_refused_and_not_printed(raw, capsys, monke
     assert "SAMEWISE_API_KEY" in err and "SECRET" not in err and not server.seen
 
 
-@pytest.mark.parametrize("answer", [b"", b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{", reply({"data": []})[:-3]])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{",
+        reply({"data": []})[:-3],
+        reply({"data": []}).replace(b"Length: ", b"Length: 9"),
+    ],
+)
 def test_a_cut_off_list_of_models_is_not_called_empty(raw, capsys, answer):
     _, url = raw(answer)
     assert main([url]) == 2

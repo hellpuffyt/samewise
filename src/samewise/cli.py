@@ -145,6 +145,9 @@ class Server:
             data += chunk
             if len(data) > LARGEST_REPLY or time.monotonic() > end:
                 raise Unusable("the answer is too long or too slow")
+        length = reply.headers.get("Content-Length", "")
+        if length.isdigit() and len(data) < int(length):
+            raise Unusable("the answer was cut off")
         return data
 
     def first_model(self) -> str:
@@ -461,6 +464,10 @@ def run(server: Server, prompts: tuple[str, ...], n: int) -> dict[str, Any]:
     }
 
 
+def short(token: str) -> str:
+    return without_key(token)[:13]  # in this order, because a part of the key would not be found
+
+
 def explain(check: Mapping[str, Any]) -> tuple[str, list[str]]:
     """One line about a check, and more lines if it is wrong."""
     if "largest_change" in check:
@@ -486,7 +493,7 @@ def explain(check: Mapping[str, Any]) -> tuple[str, list[str]]:
         return "too few draws are tokens that the logprobs list", []
     if token := check["always"]:
         share = next((f"{t['expected']:.0%}" for t in check["tokens"] if t["token"] == token), "rare")
-        return f"all {check['draws']} draws are the same token, {token[:13]} (should be {share})", [
+        return f"all {check['draws']} draws are the same token, {short(token)} (should be {share})", [
             f"{check['seeds']} A fixed seed on the server can also cause this."
         ]
     if "unlisted" in check:
@@ -497,7 +504,7 @@ def explain(check: Mapping[str, Any]) -> tuple[str, list[str]]:
     else:
         line = f"{check['draws']} draws do not fit the logprobs{fits}"
     rows = [f"{'token':<14}{'should be':>10}{'drawn':>8}"]
-    rows += [f"{t['token'][:13]:<14}{t['expected']:>10.0%}{t['drawn']:>8.0%}" for t in check["tokens"]]
+    rows += [f"{short(t['token']):<14}{t['expected']:>10.0%}{t['drawn']:>8.0%}" for t in check["tokens"]]
     if check["verdict"] == "IGNORED":
         rows.append("The draws fit the request without this setting. Does the server support it?")
     else:

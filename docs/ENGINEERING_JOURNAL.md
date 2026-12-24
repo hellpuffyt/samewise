@@ -135,18 +135,24 @@ request. These were seen on the test server only.
 
 ## 8. Second review
 
-It was interrupted before its measurements, at commit `70c959e`. What it had found so far, each with a test that failed
-first:
+The first half, at commit `70c959e`, found these, each with a test that failed first:
 
 - An API key that ends in a line break was printed in an error. So was one sent back in a status line, as a model
   name, or cut in half at the end of a long error text. Everything printed now goes through one filter.
 - `IGNORED` and `WRONG` had the same exit code.
 - A server that draws any token at random was not `WRONG` at `temperature=1`. With `ok` for the two logprob checks and
-  `unclear` for everything else, the exit code would have been 0. Unlisted draws are counted now, and logprob checks alone are not enough for a 0.
+  `unclear` for everything else, the exit code would have been 0. Unlisted draws are counted now, and logprob checks
+  alone are not enough for a 0.
 - A fixed seed whose draw drifts between two tokens was `WRONG`. The second set of draws always has other seeds now.
+
+The second half, at commit `781c492`, ran the reviewer's own simulation: a correct server was accused in 0 of 3,750 runs
+within the documented limits. It also found that CI still expected the old exit code, that a key sent back as a token
+name was cut before it was hidden, that a cut-off list of models was called empty, and that the figure for small
+temperature errors was the best case. All four are fixed. One rare way to accuse a correct server is left, with two
+tokens of the same text; `docs/method.md` describes it.
 
 ## 9. Not proven
 
 - vLLM, SGLang, LM Studio, NVIDIA and AMD hardware, large models and speculative decoding were not tried.
-- Error rates come from simulated draws with three sets of odds, and one set for the faults that are found.
+- Error rates come from simulated draws with three sets of odds, and two sets for the temperature errors that are found.
 - No one but the author has used it.

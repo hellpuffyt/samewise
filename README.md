@@ -111,8 +111,9 @@ And this is a server where nothing was found, llama-server with the same model f
 
 - **It tests the first token only**, in chat format, without streaming, with logprobs switched on. A fault that
   shows up later in the text, or only without logprobs, is missed.
-- **It does not find small errors.** With 300 draws, temperature 0.6 instead of 0.5 was found in 49% of
-  simulated runs, 0.55 in 3%. That is for one set of odds; other models and prompts give other figures.
+- **It does not find small errors.** How small depends on the odds of the first words. In simulated runs with 300
+  draws, temperature 0.6 instead of 0.5 was found in 1% to 50%, 0.65 in 17% to 97%, and an ignored 1.5 in 1% to 96%.
+  An ignored 0.5 was always found. More `--draws` help.
 - **It cannot tell why.** A repetition penalty or another default you did not switch off also bends the odds, and
   the setting it then names may not be the one at fault. A fixed seed on the server can look like a stuck sampler.
 - **It trusts the logprobs.** If the model itself computes wrong numbers, sampling can still agree with them.

@@ -61,4 +61,4 @@ jobs:
           sleep 3
           code=0
           samewise http://127.0.0.1:8099 || code=$?
-          test "$code" = 1
+          test "$code" = 3

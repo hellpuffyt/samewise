@@ -1,6 +1,7 @@
 """How often is a correct server accused, and how small a fault is still found?
 
-python tools/measure.py
+python tools/measure.py        # everything
+python tools/measure.py 0 9    # only these of the 11 parts
 
 Draws from the known odds of tests/faulty_server.py, without a server and with fixed seeds, and lets
 samewise judge the draws. Prints the numbers in docs/method.md. Takes a few
@@ -64,27 +65,35 @@ def reported(rng, logits, pick, runs, n, factor=1.0, band=0.0):
 
 
 def main():
-    rng = random.Random(20261224)
-    checks = [{"temperature": 1}, {"temperature": 0.5}, {"temperature": 1.5}, "top_k", "min_p", "top_p"]
-    print("A correct server: runs in which each setting is wrongly reported, of the runs that test it")
     rows = [("wide gaps", WIDE, 0.0, 300, 5000), ("wide gaps", WIDE, 0.0, 1000, 2000)]
     for name, logits in (("wide gaps", WIDE), ("tight gaps", TIGHT), ("tight gaps for min_p", TIGHT_MIN_P)):
         rows += [(name, logits, DRIFT, 300, 200), (name, logits, DRIFT, 1000, 60)]
     rows.append(("wide gaps", WIDE, DRIFT, 3000, 60))  # more than --draws allows
-    for name, logits, band, n, runs in rows:
-        cells = []
-        for pick in checks:
-            count, tested = reported(rng, logits, pick, runs, n, band=band)
-            label = pick if isinstance(pick, str) else f"temperature={pick['temperature']:g}"
-            cells.append(f"{label} {count}/{tested}" if tested else f"{label} not tested")
-        print(f"  {name}, band {band:.1f}, {n} draws: {', '.join(cells)}", flush=True)
-    print("Another temperature used than the one asked for: share of runs that report it")
+    parts = [(correct_server, *row) for row in rows]
+    parts += [(wrong_temperature, "wide gaps", WIDE), (wrong_temperature, "tight gaps", TIGHT)]
+    print("correct: runs in which each setting is wrongly reported, of the runs that test it")
+    print("asked, used: share of runs that report the wrong temperature")
+    for part in [int(word) for word in sys.argv[1:]] or range(len(parts)):
+        measure, *what = parts[part]
+        measure(random.Random(20261224 + part), *what)
+
+
+def correct_server(rng, name, logits, band, n, runs):
+    cells = []
+    for pick in ({"temperature": 1}, {"temperature": 0.5}, {"temperature": 1.5}, "top_k", "min_p", "top_p"):
+        count, tested = reported(rng, logits, pick, runs, n, band=band)
+        label = pick if isinstance(pick, str) else f"temperature={pick['temperature']:g}"
+        cells.append(f"{label} {count}/{tested}" if tested else f"{label} not tested")
+    print(f"  correct, {name}, band {band:.1f}, {n} draws: {', '.join(cells)}", flush=True)
+
+
+def wrong_temperature(rng, name, logits):
     for asked, used in ((0.5, 0.55), (0.5, 0.6), (0.5, 0.65), (0.5, 0.75), (0.5, 1), (1.5, 1)):
         cells = ", ".join(
-            f"{reported(rng, WIDE, {'temperature': asked}, 300, n, factor=used / asked)[0] / 300:.1%} with {n} draws"
+            f"{reported(rng, logits, {'temperature': asked}, 300, n, factor=used / asked)[0] / 300:.1%} with {n} draws"
             for n in (300, 1000)
         )
-        print(f"  asked {asked}, used {used}: {cells}")
+        print(f"  {name}, asked {asked}, used {used}: {cells}")
 
 
 if __name__ == "__main__":
