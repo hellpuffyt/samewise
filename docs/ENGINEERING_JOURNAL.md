@@ -53,7 +53,7 @@ same Qwen2.5 0.5B file.
 Each of these was an accusation of a correct server, or of the wrong part. Each has a test now.
 
 1. **Two tokens with one text.** "A logprob changes: -4.43 with 5, -5.95 with 20." Both numbers were right, for two
-   tokens that print the same. The likelier one is compared now.
+   tokens that print the same. The likelier one is compared now. That was only half of it, see section 7.
 2. **`top_p` on Ollama.** Drew "Hello" 100% instead of 81%. Ollama keeps its default `top_k` of 40, which scales the
    rest up before `top_p`, so the limit fell inside the first token. The limit is now placed where both agree.
 3. **mlx-lm 0.32.2 looked frozen**: 300 times "One". The answers did vary. With `top_logprobs`, its logprobs name
@@ -74,6 +74,7 @@ Each of these was an accusation of a correct server, or of the wrong part. Each 
 | `top_p` together with a temperature | Not tested. Engines differ in the order, and neither order is wrong |
 | Many tokens per request | Rejected. One token is simple to explain and enough for every fault seen so far |
 | A setting that the server refuses | `refused`, not `WRONG`. A refusal is honest |
+| A setting that has no effect | `IGNORED`, with exit code 1. The user wants to know, but the server may never have promised it |
 | Seeds, determinism, streaming, leaks, caching | Left out. llmprobe covers most of it |
 | Redirects | Not followed, because Python would send the API key along |
 
@@ -84,27 +85,47 @@ Real servers, one Apple silicon Mac:
 | Server | Model | Result |
 |---|---|---|
 | llama-server build 12359 | Qwen2.5 0.5B | 20 runs, 160 checks, all `ok` |
-| Ollama 0.40.8 | Qwen2.5 0.5B | `top_k` and `min_p` ignored, 6 `ok`, in the 3 runs made for pictures |
-| mlx-lm 0.31.3, mlx 0.32.0 | SmolLM 135M | The same token in all 300 draws, for all 5 settings tested |
-| mlx-lm 0.32.2, mlx 0.33.0 | SmolLM 135M | Sampler `ok`; logprobs name the wrong token |
+| Ollama 0.40.8 | Qwen2.5 0.5B | 3 runs: `top_k` and `min_p` ignored, 6 `ok` |
+| mlx-lm 0.31.3, mlx 0.32.0 | SmolLM 135M | 2 runs: the same token in all 300 draws, for all 5 settings tested |
+| mlx-lm 0.32.2, mlx 0.33.0 | SmolLM 135M | 1 run: sampler `ok`; logprobs name the wrong token |
 
-The run with mlx-lm 0.32.2 was made before temperature 2 was changed back to 1.5. Ollama's source for 0.40.25, the
+All of these were made after the review in section 7. Ollama's source for 0.40.25, the
 newest release that day, still has no `top_k` or `min_p` in its OpenAI request; that version was not run.
 
 Tests:
 
 ```text
-macOS 27, Python 3.10    42 passed in 48.90s
-macOS 27, Python 3.14    42 passed in 43.05s
-Debian container on Linux 6.8 (arm64), Python 3.12    42 passed in 42.35s
+@TESTS@
 ```
 
-To see whether the tests notice, seven protections were removed one at a time in a copy: the `top_p` placement, the
+Before the review, to see whether the tests notice, seven protections were removed one at a time in a copy: the `top_p` placement, the
 choice between two tokens with one text, the hang-up rule, the `Ġ` rule, the name check, the temperature formula and
 the rule for answers without a token. The tests failed each time.
 
-## 7. Not proven
+## 7. Independent review
+
+An independent review of commit `ecc0a64`, with its own sampler, made it accuse correct servers. Each
+reproduction became a test before the code was changed; 33 of 84 tests failed then. The exception is drift: its server
+test passed before the change too, because the fault needs luck. There `tools/measure.py` has the evidence.
+
+| Finding | Change |
+|---|---|
+| Two likely tokens with one text: accused in 60 of 60 runs | The temperature is applied to each token before adding |
+| Broken answers and mistyped addresses ended in a traceback with exit code 1 | Types are checked, and everything unexpected is exit code 2 |
+| An escape sequence sent as a logprob was printed raw | Everything printed goes through one ASCII filter |
+| A fixed seed looks like a stuck sampler | If all draws are equal, they are repeated with other seeds |
+| Names in raw bytes or numbers were compared with the text | A name is wrong only on proof |
+| `min_p` accused under the drift that the docs allowed | It needs a gap of 1.5 now, and 5 ruled-out draws |
+| `WRONG` was unfair to Ollama | `IGNORED`, and another main picture |
+| A hidden penalty blames the wrong setting | Every `WRONG` about shares says that a penalty can cause it |
+| No guard against cost | `--remote` |
+
+**A wrong turn in the fix.** The first version sent another seed with every request. That would have hidden a sampler
+that is stuck only as long as nobody sends a seed, which is what most users do. Draws are now made without a seed first.
+mlx-lm 0.31.3 stays stuck with other seeds too.
+
+## 8. Not proven
 
 - vLLM, SGLang, LM Studio, NVIDIA and AMD hardware, large models and speculative decoding were not tried.
-- Error rates come from simulated draws with one set of odds.
+- Error rates come from simulated draws with three sets of odds, and one set for the faults that are found.
 - No one but the author has used it.

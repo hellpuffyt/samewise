@@ -15,39 +15,42 @@ A chi-square test compares shares and counts. Tokens with fewer than 5 expected 
 |---|---|
 | Logprobs can be from before or after temperature and filters. Ollama's are [from before](https://github.com/ollama/ollama/issues/16196). | Takes the reference with everything off, where both are equal. |
 | Engines apply temperature and `top_p` in different orders, with different results. | Tests `top_p`, `top_k` and `min_p` at temperature 1 only, where the order has no effect. |
-| The same request gets slightly different logprobs each time, depending on cache and batch. In 251 identical requests to llama-server for each of the four prompts, alone and four at a time, a listed token moved by up to 0.06. | Allows 0.1. Cuts only where the next token is at least 1.25 times less likely. |
+| The same request gets slightly different logprobs each time, depending on cache and batch. In 251 identical requests to llama-server for each of the four prompts, alone and four at a time, a listed token moved by up to 0.06. | Allows each logprob to move within a band of 0.1, in the reference and in every draw. The ratio of two tokens then moves by up to 0.2, so `top_k` and `top_p` cut only where the next token is at least 1.25 times less likely (exp 0.2 = 1.22). `min_p` compares two tokens with the first one and needs 1.5 (exp 0.4 = 1.49). |
 | A server drops unlikely tokens first and scales up the rest. Ollama does, with a default `top_k` of 40. The same `top_p` then keeps fewer tokens. | Chooses a `top_p` that means the same before and after, or says `unclear`. |
-| Two tokens can have the same text. | Adds up their odds. For `logprob values` it compares the likelier one. |
-| Some servers leave `Ġ` or `▁` in token names, or trim the answer. | Ignores these when it compares a name with the text. |
-| Chance. | Reports only what two separate sets of 300 draws both show at p < 0.001. |
+| Two tokens can have the same text. | Applies the temperature to each one and adds up the results. If such a pair is on both sides of a cut, it is left out. If too little is left, the check is `unclear`. |
+| Some servers write token names in another way than the text: `Ġ` for a space, `Ãī` for `É`, `<0xF0>`, or `token_id:15043`. | Compares names with names. `logprob names` is `WRONG` only on proof: one name came with several texts, or the text is the name of another listed token. |
+| One fixed seed on the server makes every draw the same token. | Repeats such a check with another seed in every request. If the draws then fit, it is `unclear`: that server and one with a stuck sampler look the same from outside. |
+| Chance. | Reports only what two separate sets of 300 draws both show at p < 0.001, or with 5 or more ruled-out draws. |
 
 ## Measured error rates
 
-`python tools/measure.py` prints these. It draws from the known odds of the test server with fixed seeds.
-"Off by" means that each logprob in the reference is wrong by a random amount up to that size.
+`python tools/measure.py` prints these, in a few minutes. It draws from known odds with fixed seeds. "Band 0.1" means
+that every logprob moves at random within 0.1, separately for the reference and for each draw.
 
-Runs in which a correct server was accused:
+Runs in which a correct server was reported, over all of `temperature` 1, 0.5 and 1.5, `top_k`, `min_p` and `top_p`:
 
-| Draws | Off by | temperature 1 | 0.5 | 1.5 | top_k | min_p | top_p | of |
-|---|---|---|---|---|---|---|---|---|
-| 300 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5000 |
-| 300 | 0.05 | 0 | 0 | 0 | 0 | 0 | 0 | 5000 |
-| 300 | 0.10 | 0 | 4 | 0 | 3 | 0 | 1 | 5000 |
-| 1000 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2000 |
-| 1000 | 0.05 | 0 | 0 | 0 | 0 | 0 | 0 | 2000 |
-| 1000 | 0.10 | 0 | 70 | 0 | 5 | 7 | 8 | 2000 |
-| 3000 | 0.10 | 2 | 129 | 0 | 50 | 57 | 48 | 500 |
+| Odds | Band | Draws | Reported | Runs for each setting |
+|---|---|---|---|---|
+| Wide gaps | 0 | 300 | 0 | 5000 |
+| Wide gaps | 0 | 1000 | 0 | 2000 |
+| Wide gaps | 0.1 | 300 | 0 | 200 |
+| Wide gaps | 0.1 | 1000 | 0 | 60 |
+| Every gap 1.27 to 1.38 | 0.1 | 300 | 0 | 200, `min_p` not tested |
+| Every gap 1.27 to 1.38 | 0.1 | 1000 | 0 | 60, `min_p` not tested |
+| One gap of 1.52 | 0.1 | 300 | 0 | 200, `min_p` 126 |
+| One gap of 1.52 | 0.1 | 1000 | 0 | 60, `min_p` 41 |
+| Wide gaps | 0.1 | 3000 | 1, `temperature=0.5` | 60 |
 
-More draws are therefore not always better: at 3000, rounding differences themselves become significant. That is
-why `--draws` stops at 1000.
+No case in 200 runs still allows a rate of about 1.5%. The last row is why `--draws` stops at 1000: with more draws,
+rounding differences themselves become significant. A server whose logprobs move by more than 0.1 can be accused.
 
-Runs in which a wrong temperature was found, of 300:
+Runs in which a wrong temperature was found, of 300, with wide gaps and no movement:
 
 | Asked | Used | 300 draws | 1000 draws |
 |---|---|---|---|
-| 0.5 | 0.55 | 0.3% | 24.3% |
-| 0.5 | 0.6 | 58.3% | 100% |
-| 0.5 | 0.65 | 99.0% | 100% |
+| 0.5 | 0.55 | 3.0% | 21.3% |
+| 0.5 | 0.6 | 48.7% | 100% |
+| 0.5 | 0.65 | 98.7% | 100% |
 | 0.5 | 0.75 | 100% | 100% |
 | 0.5 | 1 (ignored) | 100% | 100% |
 | 1.5 | 1 (ignored) | 98.0% | 100% |
@@ -59,7 +62,11 @@ On a real server, 20 runs in a row against llama-server (Qwen2.5 0.5B, 4-bit) ga
 ## Verdicts
 
 - `ok`: the draws fit. It does not prove that the setting is right to the last digit.
-- `WRONG`: wrong twice in a row.
-- `unclear`: not tested. Too few draws were listed tokens, there was no clear gap to cut in, or the first set of
-  draws was wrong and the second was not.
+- `IGNORED`: the draws fit the request without the setting, twice in a row. The server may never have promised to
+  support it.
+- `WRONG`: wrong twice in a row, and not explained by leaving the setting out. It can still have an innocent cause: a
+  penalty or another default of the server that samewise cannot switch off bends the odds, and the setting that is
+  then named need not be the one at fault.
+- `unclear`: not tested, or the evidence can be read in two ways. Too few draws were listed tokens, there was no clear
+  gap to cut in, only 1 to 4 draws were ruled out, or the first set of draws was wrong and the second was not.
 - `refused`: the server answered with an error to this setting. That is honest behaviour, so it is not `WRONG`.

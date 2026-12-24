@@ -6,9 +6,9 @@ import sys
 from collections import Counter
 
 import pytest
-from faulty_server import FAULTS, HARMLESS, VOCABULARY, serve, softmax
+from faulty_server import AMBIGUOUS, FAULTS, HARMLESS, VOCABULARY, serve, softmax
 
-from samewise.cli import PROMPTS, Server, Unusable, judge, main, name, run
+from samewise.cli import DRIFT, PROMPTS, Server, Unusable, judge, main, name, report, run
 from samewise.stats import at_temperature, chi2_tail, cut, fit
 
 T1, T05, T15 = "temperature=1", "temperature=0.5", "temperature=1.5"
@@ -26,6 +26,7 @@ BLAMED = {
     "ignores_min_p": {MIN_P},
     "logprobs_depend_on_count": {VALUES},
     "names_the_likeliest_token": {NAMES},
+    "names_the_likeliest_token_in_raw_bytes": {NAMES},
 }
 
 
@@ -47,7 +48,7 @@ def wrong(result):
     return {
         c["check"].split("=")[0] if c["check"].startswith(("top_p", "min_p")) else c["check"]
         for c in result["checks"]
-        if c["verdict"] == "WRONG"
+        if c["verdict"] in ("WRONG", "IGNORED")
     }
 
 
@@ -59,21 +60,41 @@ def test_a_correct_server_is_not_accused(start, behavior):
     assert verdicts.count("ok") == (6 if behavior == "strict_openai" else 8), result["checks"]
 
 
+def test_a_fixed_seed_is_not_called_a_fault(start):
+    checks = run(Server(start("starts_every_request_from_its_seed"), None, 30), PROMPTS, 300)["checks"]
+    assert {c["verdict"] for c in checks} == {"ok", "unclear"}
+    assert sum("unless a seed is sent" in c.get("note", "") for c in checks) == 6
+
+
+@pytest.mark.parametrize("behavior", sorted(AMBIGUOUS))
+@pytest.mark.parametrize("n", [300, 1000])
+def test_an_ambiguous_server_is_not_accused(start, behavior, n):
+    checks = run(Server(start(behavior), None, 30), PROMPTS, n)["checks"]
+    assert {c["verdict"] for c in checks} <= {"ok", "unclear"}, checks
+    assert {c["verdict"] for c in checks if c["check"].startswith("temp")} == {"ok"}, checks
+
+
 @pytest.mark.parametrize("behavior", sorted(BLAMED))
 def test_a_fault_is_found_and_nothing_else_is_blamed(start, behavior):
-    assert wrong(run(Server(start(behavior), None, 30), PROMPTS, 300)) == BLAMED[behavior]
+    result = run(Server(start(behavior), None, 30), PROMPTS, 300)
+    assert wrong(result) == BLAMED[behavior]
+    verdicts = {c["verdict"] for c in result["checks"]} - {"ok", "unclear"}
+    assert verdicts == {"IGNORED" if behavior.startswith("ignores") else "WRONG"}
 
 
 def test_a_sampler_stuck_on_an_unlisted_token_is_found():
-    probs = {"a": 0.5, "b": 0.3, "c": 0.1}
-    verdict, facts = judge(probs, Counter({"z": 300}), None, 1)
+    listed = [("a", 0.5), ("b", 0.3), ("c", 0.1)]
+    verdict, facts = judge(listed, Counter({"z": 300}), None, 1)
     assert (verdict, facts["always"]) == ("WRONG", "z")
-    assert judge({"a": 0.999, "b": 0.001}, Counter({"a": 300}), None, 1)[0] == "unclear"
+    assert judge([("a", 0.999), ("b", 0.001)], Counter({"a": 300}), None, 1)[0] == "unclear"
 
 
 def test_a_hidden_penalty_contradicts_the_logprobs(start):
     # A penalty bends every setting, some of them too little to be sure. The plain request must show it.
-    assert T1 in wrong(run(Server(start("repeats_the_prompt_penalty"), None, 30), PROMPTS, 300))
+    result = run(Server(start("repeats_the_prompt_penalty"), None, 30), PROMPTS, 300)
+    assert T1 in wrong(result)
+    text = report(result, False)
+    assert text.count("A penalty or another default of the server") == text.count("\nWRONG") > 0
     assert set(BLAMED) | {"repeats_the_prompt_penalty"} == FAULTS
 
 
@@ -81,8 +102,8 @@ def test_command_line_reports_an_ignored_setting(start, capsys):
     assert main([start("ignores_top_k")]) == 1
     out = capsys.readouterr().out
     assert "tokens this setting rules out" in out
-    assert "It looks ignored" in out
-    assert "7 ok" in out and "1 WRONG" in out
+    assert "Does the server support it?" in out and "WRONG" not in out
+    assert "7 ok" in out and "1 IGNORED" in out
 
 
 def test_command_line_json_and_exit_code_of_a_correct_server(start, capsys):
@@ -140,28 +161,51 @@ def test_chi_square_tail_against_a_printed_table():
 
 def test_shares_do_not_depend_on_unlisted_tokens():
     full = softmax({i: logit for i, (_, _, logit) in enumerate(VOCABULARY)})
-    listed = {str(i): full[i] for i in range(5)}
     cold = softmax({i: logit / 0.5 for i, (_, _, logit) in enumerate(VOCABULARY)})
     inside = sum(cold[i] for i in range(5))
-    for token, share in at_temperature(listed, 0.5).items():
+    for token, share in at_temperature([(str(i), full[i]) for i in range(5)], 0.5).items():
         assert share == pytest.approx(cold[int(token)] / inside)
-    assert at_temperature({"a": 1.0, "b": 0.0}, 0.5) == {"a": 1.0, "b": 0.0}
 
 
-def test_no_cut_between_near_equal_tokens():
-    assert cut({"a": 0.3, "b": 0.25, "c": 0.24, "d": 0.03, "e": 0.02})[0] == 3
-    assert cut({"a": 0.2, "b": 0.19, "c": 0.185, "d": 0.18, "e": 0.175}) is None
-    assert cut({"a": 0.97, "b": 0.01, "c": 0.01}) is None
+def test_two_tokens_with_one_name_keep_their_own_weights():
+    assert at_temperature([("a", 0.3), ("b", 0.3), ("a", 0.1)], 0.5) == pytest.approx({"a": 10 / 19, "b": 9 / 19})
+
+
+def test_a_name_on_both_sides_of_a_cut_is_left_out():
+    listed = [("a", 0.3), ("b", 0.3), ("a", 0.1), ("c", 0.05)]
+    assert judge(listed, Counter(a=150, b=150), 2, 1)[0] == "unclear"
+    assert judge(listed, Counter(a=100, b=100, c=100), 2, 1)[0] != "ok"
+
+
+def listing(*probs):
+    return [(str(i), p) for i, p in enumerate(probs)]
+
+
+def test_a_cut_only_where_the_allowed_drift_cannot_move_it():
+    assert cut(listing(0.3, 0.25, 0.24, 0.03, 0.02))[0] == 3
+    assert cut(listing(0.2, 0.19, 0.185, 0.18, 0.175)) is None
+    assert cut(listing(0.97, 0.01, 0.01)) is None
+    keep, min_p, _ = cut(listing(0.3, 0.2, 0.155, 0.13, 0.11))  # 1.29 is enough for top_k, not for min_p
+    assert (keep, min_p) == (2, None)
+    keep, min_p, _ = cut(listing(0.3, 0.2, 0.1, 0.09))
+    assert keep == 2 and 0.1 / 0.3 * math.exp(2 * DRIFT) < min_p < 0.2 / 0.3 * math.exp(-2 * DRIFT)
 
 
 def test_top_p_works_before_and_after_a_hidden_cut():
-    probs = {"a": 0.30, "b": 0.25} | {str(i): 0.007 for i in range(18)}
-    keep, top_p = cut(probs)
+    listed = listing(0.30, 0.25, *[0.007] * 18)
+    keep, _, top_p = cut(listed)
     assert keep == 2
-    for scale in (1, sum(probs.values())):
+    for scale in (1, sum(p for _, p in listed)):
         assert 0.30 / scale < top_p < 0.55 / scale
     # Seen on a real server: 0.39 / 0.73 is more than 0.39 + 0.09, so no top_p can mean the same to both.
-    assert cut({"Hello": 0.39, "Sure": 0.09} | {str(i): 0.014 for i in range(18)}) == (2, None)
+    assert cut(listing(0.39, 0.09, *[0.014] * 18))[2] is None
+
+
+def test_a_few_ruled_out_draws_are_not_enough():
+    listed = listing(0.5, 0.3, 0.1)
+    assert judge(listed, Counter({"0": 185, "1": 111, "2": 4}), 2, 1)[0] == "unclear"
+    assert judge(listed, Counter({"0": 180, "1": 100, "2": 20}), 2, 1)[0] == "IGNORED"  # as without top_k
+    assert judge(listed, Counter({"0": 100, "1": 180, "2": 20}), 2, 1)[0] == "WRONG"
 
 
 def test_fit_says_nothing_about_too_few_draws():

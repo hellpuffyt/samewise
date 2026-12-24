@@ -11,7 +11,11 @@ samewise sends the key to another address than the one you gave.
 ## What to know
 
 - It sends requests only to the address you give, and only its own prompts or the one you pass. It does not
-  follow redirects.
+  follow redirects and does not use a proxy, also not one from `http_proxy`.
 - `SAMEWISE_API_KEY` is sent to that address, in clear text if the address starts with `http://`.
-- Text from the server is printed as ASCII with escapes.
+- A public address needs `--remote`, because a run sends thousands of requests.
+- Text from the server is printed as ASCII with escapes. If the server repeats the key in an error, it is printed
+  as `***`. An address with a name and password in it is refused.
+- An answer of more than 8 MB, or one that takes longer than `--timeout`, ends the run. A server that sends its
+  headers byte by byte can still hold it longer; press Ctrl-C.
 - `tests/faulty_server.py` listens on 127.0.0.1 only.

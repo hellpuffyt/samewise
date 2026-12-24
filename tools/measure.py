@@ -3,7 +3,8 @@
 python tools/measure.py
 
 Draws from the known odds of tests/faulty_server.py, without a server and with fixed seeds, and lets
-samewise judge the draws. Prints the numbers in docs/method.md. Takes some seconds.
+samewise judge the draws. Prints the numbers in docs/method.md. Takes a few
+minutes.
 """
 
 import math
@@ -15,49 +16,72 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 from faulty_server import VOCABULARY, Model, softmax
 
-from samewise.cli import DRIFT, judge
+from samewise.cli import DRIFT, FAULTY, judge
 from samewise.stats import cut
 
-LOGITS = {i: logit for i, (_, _, logit) in enumerate(VOCABULARY)}
+WIDE = [logit for _, _, logit in VOCABULARY]
+# Gaps just over what samewise accepts for top_k and top_p, and for min_p.
+TIGHT = [math.log(p) for p in (0.29, 0.21, 0.165, 0.125, 0.095, 0.072, 0.043)]
+TIGHT_MIN_P = [math.log(p) for p in (0.30, 0.22, 0.145, 0.12, 0.10, 0.08, 0.035)]
 LISTED = 20
 
 
-def reported(rng, setting, keep, runs, n, factor=1.0, drift=0.0):
-    """In how many runs samewise reports the setting: two looks in a row must say WRONG."""
-    temperature = setting.get("temperature", 1)
-    final = softmax({i: v / (temperature * factor) for i, v in Model().filters(LOGITS, setting).items()})
-    names, weights = [str(i) for i in final], list(final.values())
-    count = 0
+def moved(rng, logits, band):
+    return softmax({i: v + rng.uniform(-band / 2, band / 2) for i, v in enumerate(logits)})
+
+
+def look(rng, logits, listed, setting, keep, n, factor, band):
+    """One look: n draws, each from odds that moved on their own."""
+    server, temperature = Model(), setting.get("temperature", 1)
+
+    def shares():
+        odds = {i: math.log(p) for i, p in moved(rng, logits, band).items()}
+        return softmax({i: v / (temperature * factor) for i, v in server.filters(odds, setting).items()})
+
+    if band:
+        drawn = [rng.choices(list(s), s.values())[0] for s in (shares() for _ in range(n))]
+    else:
+        fixed = shares()
+        drawn = rng.choices(list(fixed), fixed.values(), k=n)
+    return judge(listed, Counter(str(i) for i in drawn), keep, temperature)[0] in FAULTY
+
+
+def reported(rng, logits, pick, runs, n, factor=1.0, band=0.0):
+    """In how many runs samewise reports a setting: two looks in a row say so. Both share one reference."""
+    count = tested = 0
     for _ in range(runs):
-        # The reference differs from the odds of the draws, as on a real server, and both looks share it.
-        seen = softmax({i: v + rng.uniform(-drift, drift) for i, v in LOGITS.items()})
-        reference = {str(i): seen[i] for i in sorted(seen, key=lambda i: -seen[i])[:LISTED]}
-        count += all(
-            judge(reference, Counter(rng.choices(names, weights, k=n)), keep, temperature)[0] == "WRONG"
-            for _ in range(2)
-        )
-    return count
+        odds = moved(rng, logits, band)
+        listed = [(str(i), odds[i]) for i in sorted(odds, key=lambda i: -odds[i])[:LISTED]]
+        keep, *limits = cut(listed) or (None, None, None)
+        settings = {"top_k": keep, "min_p": limits[0], "top_p": limits[1]}
+        setting = pick if isinstance(pick, dict) else {pick: settings[pick]}
+        if None in setting.values():
+            continue
+        tested += 1
+        kept = None if isinstance(pick, dict) else keep
+        count += all(look(rng, logits, listed, setting, kept, n, factor, band) for _ in range(2))
+    return count, tested
 
 
 def main():
     rng = random.Random(20261224)
-    odds = softmax(LOGITS)
-    ranked = sorted(odds.values(), reverse=True)
-    keep, top_p = cut({str(i): odds[i] for i in range(LISTED)})
-    min_p = round(math.sqrt(ranked[keep - 1] * ranked[keep]) / ranked[0], 3)
-    settings = [({"temperature": t}, None) for t in (1, 0.5, 1.5)]
-    settings += [({"top_k": keep}, keep), ({"min_p": min_p}, keep), ({"top_p": top_p}, keep)]
-    print("A correct server: runs in which each setting is wrongly reported")
-    for n, runs in ((300, 5000), (1000, 2000), (3000, 500)):
-        for drift in (0.0, DRIFT / 2, DRIFT):
-            counts = [reported(rng, setting, k, runs, n, drift=drift) for setting, k in settings]
-            names = (" ".join(f"{k}={v:g}" for k, v in s.items()) for s, _ in settings)
-            cells = ", ".join(f"{name}: {c}" for name, c in zip(names, counts, strict=True))
-            print(f"  {n} draws, logprobs off by up to {drift:.2f}: {cells} (of {runs})")
+    checks = [{"temperature": 1}, {"temperature": 0.5}, {"temperature": 1.5}, "top_k", "min_p", "top_p"]
+    print("A correct server: runs in which each setting is wrongly reported, of the runs that test it")
+    rows = [("wide gaps", WIDE, 0.0, 300, 5000), ("wide gaps", WIDE, 0.0, 1000, 2000)]
+    for name, logits in (("wide gaps", WIDE), ("tight gaps", TIGHT), ("tight gaps for min_p", TIGHT_MIN_P)):
+        rows += [(name, logits, DRIFT, 300, 200), (name, logits, DRIFT, 1000, 60)]
+    rows.append(("wide gaps", WIDE, DRIFT, 3000, 60))  # more than --draws allows
+    for name, logits, band, n, runs in rows:
+        cells = []
+        for pick in checks:
+            count, tested = reported(rng, logits, pick, runs, n, band=band)
+            label = pick if isinstance(pick, str) else f"temperature={pick['temperature']:g}"
+            cells.append(f"{label} {count}/{tested}" if tested else f"{label} not tested")
+        print(f"  {name}, band {band:.1f}, {n} draws: {', '.join(cells)}", flush=True)
     print("Another temperature used than the one asked for: share of runs that report it")
     for asked, used in ((0.5, 0.55), (0.5, 0.6), (0.5, 0.65), (0.5, 0.75), (0.5, 1), (1.5, 1)):
         cells = ", ".join(
-            f"{reported(rng, {'temperature': asked}, None, 300, n, factor=used / asked) / 300:.1%} with {n} draws"
+            f"{reported(rng, WIDE, {'temperature': asked}, 300, n, factor=used / asked)[0] / 300:.1%} with {n} draws"
             for n in (300, 1000)
         )
         print(f"  asked {asked}, used {used}: {cells}")

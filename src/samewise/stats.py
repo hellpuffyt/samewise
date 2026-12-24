@@ -1,20 +1,24 @@
 """What the draws should look like, and how surprising the real ones are."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
+Listed = Sequence[tuple[str, float]]  # name and probability of each listed token, likeliest first
 LEAST_EXPECTED = 5  # the usual lower limit for a chi-square cell
 
 
-def at_temperature(probs: Mapping[str, float], temperature: float) -> dict[str, float]:
+def at_temperature(listed: Listed, temperature: float) -> dict[str, float]:
     """Shares after a temperature, among these tokens only.
 
     The tokens the server did not list are unknown, but the ratios between listed ones do not depend on them.
+    Two tokens can have one name. Each has its own weight, and only then can the weights be added.
     """
-    top = max(probs.values())
-    weights = {token: (p / top) ** (1 / temperature) for token, p in probs.items()}
+    top = max(p for _, p in listed)
+    weights: dict[str, float] = {}
+    for name, p in listed:
+        weights[name] = weights.get(name, 0) + (p / top) ** (1 / temperature)
     total = sum(weights.values())
-    return {token: w / total for token, w in weights.items()}
+    return {name: w / total for name, w in weights.items()}
 
 
 def chi2_tail(x: float, df: int) -> float:
@@ -47,22 +51,24 @@ def fit(shares: Mapping[str, float], counts: Mapping[str, int]) -> float | None:
     return chi2_tail(sum((seen - want) ** 2 / want for want, seen in cells), len(cells) - 1)
 
 
-def cut(probs: Mapping[str, float]) -> tuple[int, float | None] | None:
-    """How many of the likeliest tokens to keep, and the top_p that asks for them, if one does.
+def cut(listed: Listed) -> tuple[int, float | None, float | None] | None:
+    """How many of the likeliest tokens to keep, and the min_p and the top_p that ask for them, if any do.
 
-    The cut has to be clear enough that every correct server makes it in the same place:
-    - Rounding moves logprobs a little between requests, so it is never between near-equal tokens.
-    - A server may drop unlikely tokens first, by a default of its own, and scale up the rest. The largest
-      possible effect is that only the listed tokens remain, so top_p is chosen to work before and after that.
+    A correct server must make the cut in the same place although each logprob can be off, in the reference and
+    in every draw, within a band of 0.1 (DRIFT). A ratio of two tokens then moves by up to 0.2, so:
+    - top_k needs a ratio of exp(0.2) = 1.22 between the last token kept and the next one.
+    - min_p lies in the middle of that gap and compares both with the first token, so it needs exp(0.4) = 1.49.
+    - The sum for top_p moves by up to 0.05. Also, a server may drop unlikely tokens first, by a default of its
+      own, and scale up the rest. At most, only the listed tokens remain. top_p has to work before and after that.
     """
-    ranked = sorted(probs.values(), reverse=True)
-    listed = min(sum(ranked), 1.0)
+    ranked = [p for _, p in listed]
+    total = min(sum(ranked), 1.0)
     cuts = []
     for keep in range(2, min(6, len(ranked))):
-        low, high = sum(ranked[: keep - 1]) / listed, sum(ranked[:keep])
-        if ranked[keep - 1] >= 1.25 * ranked[keep] and high <= 0.95:
-            cuts.append((high - low, keep, round((low + high) / 2, 3)))
-    if not cuts:
-        return None
-    room, keep, top_p = max(cuts)
-    return keep, top_p if room >= 0.08 else None
+        low, high = sum(ranked[: keep - 1]) / total, sum(ranked[:keep])
+        ratio = ranked[keep - 1] / ranked[keep]
+        if ratio >= 1.25 and high <= 0.95:
+            min_p = round(math.sqrt(ranked[keep - 1] * ranked[keep]) / ranked[0], 3) if ratio >= 1.5 else None
+            top_p = round((low + high) / 2, 3) if high - low >= 0.1 else None
+            cuts.append(((min_p is not None) + (top_p is not None), high - low, (keep, min_p, top_p)))
+    return max(cuts)[2] if cuts else None

@@ -1,20 +1,25 @@
 """samewise: does your LLM server sample the way you asked?"""
 
 import argparse
+import ipaddress
 import json
 import math
 import os
+import random
+import socket
 import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from http.client import RemoteDisconnected
+from http.client import HTTPException, RemoteDisconnected
 from typing import Any
 
 from samewise import __version__
-from samewise.stats import LEAST_EXPECTED, at_temperature, cut, fit
+from samewise.stats import LEAST_EXPECTED, Listed, at_temperature, cut, fit
 
 # Each has several plausible first words. The one with the clearest cut is used.
 PROMPTS = (
@@ -32,7 +37,9 @@ NEUTRAL: tuple[dict[str, float], ...] = (
 ALPHA = 0.001  # must be beaten twice, by two separate sets of draws
 DRIFT = 0.1  # nats; llama-server moved a listed token by up to 0.06 between identical requests
 WORKERS = 4
-COLORS = {"WRONG": "31;1", "ok": "32", "unclear": "33;1", "refused": "33;1"}
+FAULTY = ("WRONG", "IGNORED")
+LARGEST_REPLY = 8_000_000  # bytes
+COLORS = {"WRONG": "31;1", "IGNORED": "33;1", "ok": "32", "unclear": "33;1", "refused": "33;1"}
 
 
 class Refused(Exception):
@@ -50,38 +57,78 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def safe(text: object) -> str:
+    """ASCII without control characters, so that a server cannot control the terminal."""
+    return ascii(str(text))[1:-1]
+
+
+def host_of(url: str) -> str:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, _ = parts.hostname, parts.port  # an impossible port raises here
+    except ValueError as error:
+        raise Unusable(f"not a usable address: {error}") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise Unusable("not an HTTP address")
+    if "@" in parts.netloc:
+        raise Unusable("leave name and password out of the address; a key goes in SAMEWISE_API_KEY")
+    return host
+
+
+def is_near(host: str) -> bool:
+    """Whether every address of this host is on this machine or a private network."""
+    try:
+        found = {str(info[4][0]).split("%")[0] for info in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError):
+        raise Unusable("the name of the server cannot be found") from None
+    return all(ipaddress.ip_address(address).is_private for address in found)
+
+
 class Server:
     def __init__(self, url: str, model: str | None, timeout: float) -> None:
-        url = url if "://" in url else f"http://{url}"
-        if not url.startswith(("http://", "https://")):
-            raise Unusable(f"not an HTTP address: {url}")
+        host_of(url)
         self.url = url.rstrip("/").removesuffix("/v1")
         self.timeout = timeout
-        self.opener = urllib.request.build_opener(NoRedirect)
+        self.opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
         self.requests = 0
-        self.misnamed: list[tuple[str, str]] = []  # what the logprobs named, what the answer said
+        self.texts: dict[str, Counter[str]] = {}  # name in the logprobs -> texts that came with it
         self.base: dict[str, Any] = {}
         self.model = model or self.first_model()
 
     def call(self, path: str, body: Mapping[str, Any] | None = None) -> Any:
         headers = {"Content-Type": "application/json"}
-        if key := os.environ.get("SAMEWISE_API_KEY"):
+        key = os.environ.get("SAMEWISE_API_KEY")
+        if key:
             headers["Authorization"] = f"Bearer {key}"
-        data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(self.url + path, data, headers)  # noqa: S310 (scheme checked above)
         self.requests += 1
         try:
+            data = None if body is None else json.dumps(body).encode()
+            request = urllib.request.Request(self.url + path, data, headers)  # noqa: S310 (checked in host_of)
             with self.opener.open(request, timeout=self.timeout) as reply:
-                return json.load(reply)
+                return json.loads(self.read(reply))
         except urllib.error.HTTPError as error:
-            text = ascii(error.read(300).decode(errors="replace"))
+            try:
+                text = error.read1(300).decode(errors="replace")
+            except (OSError, HTTPException):
+                text = ""
+            text = text.replace(key, "***") if key else text
             if 400 <= error.code < 500 and error.code not in (401, 403, 404, 408, 429):
                 raise Refused(f"HTTP {error.code}: {text}") from None
             raise Unusable(f"{self.url}{path} answered HTTP {error.code}: {text}") from None
         except RemoteDisconnected:  # some servers do this instead of answering "bad request"
             raise Refused("the server closed the connection without an answer") from None
-        except (OSError, ValueError) as error:
-            raise Unusable(f"no usable answer from {self.url}{path}: {error}") from None
+        except (OSError, ValueError, HTTPException, RecursionError) as error:
+            raise Unusable(f"no usable answer from {self.url}{path}: {type(error).__name__} {error}") from None
+
+    def read(self, reply: Any) -> bytes:
+        """The whole answer. A timeout in Python counts from the last byte, so a slow drip would never end."""
+        end = time.monotonic() + self.timeout
+        data = b""
+        while chunk := reply.read1(65536):
+            data += chunk
+            if len(data) > LARGEST_REPLY or time.monotonic() > end:
+                raise Unusable("the answer is too long or too slow")
+        return data
 
     def first_model(self) -> str:
         try:
@@ -109,9 +156,12 @@ class Server:
             entries = (choice.get("logprobs") or {}).get("content") or []
             for entry in entries:
                 for item in (entry, *entry["top_logprobs"]):
-                    if not isinstance(item["token"], str) or not float(item["logprob"]) <= 0.01:
-                        raise Unusable(f"the server returned an impossible logprob: {item['logprob']}")
-        except (LookupError, TypeError, ValueError, AttributeError):
+                    token, logprob, raw = item["token"], item["logprob"], item.get("bytes")
+                    if type(logprob) not in (int, float) or not logprob <= 0.01:
+                        raise Unusable(f"the server returned an impossible logprob: {logprob}")
+                    if not isinstance(token, str) or not all(type(b) is int for b in raw or []):
+                        raise TypeError
+        except (LookupError, TypeError, AttributeError):
             raise Unusable("the answer has no logprobs in the OpenAI chat format") from None
         return list(entries), str(text)
 
@@ -129,15 +179,13 @@ def plain(text: str) -> str:
     return text.replace("\u0120", " ").replace("\u2581", " ").replace("\u010a", "\n").strip()
 
 
-def odds(entry: Mapping[str, Any]) -> dict[str, float]:
-    """Probability of each listed token. Two tokens with the same text are added up."""
-    probs: dict[str, float] = {}
-    for item in entry["top_logprobs"]:
-        probs[name(item)] = probs.get(name(item), 0) + math.exp(item["logprob"])
-    return probs
+def reference(entry: Mapping[str, Any]) -> Listed:
+    """Name and probability of each listed token. -9999 is how some servers write "not known"."""
+    listed = [(name(item), math.exp(item["logprob"])) for item in entry["top_logprobs"] if item["logprob"] > -100]
+    return sorted(listed, key=lambda item: -item[1])
 
 
-def prepare(server: Server, prompts: tuple[str, ...]) -> tuple[str, int, dict[str, float]]:
+def prepare(server: Server, prompts: tuple[str, ...]) -> tuple[str, int, Listed]:
     """Find neutral settings and a list length the server takes, and the prompt that tells most."""
     error: Exception | None = None
     for base in NEUTRAL:
@@ -148,20 +196,21 @@ def prepare(server: Server, prompts: tuple[str, ...]) -> tuple[str, int, dict[st
             except Refused as refusal:
                 error = refusal
                 continue
-            best: tuple[float, str, dict[str, float]] | None = None
+            best: tuple[float, str, Listed] | None = None
             for prompt in prompts:
                 server.ask(prompt, 1, top)  # fills the prompt cache, so that later requests all take one path
                 entries, _ = server.ask(prompt, 1, top)
-                probs = odds(entries[0]) if entries else {}
-                if len(probs) < 3:
+                listed = reference(entries[0]) if entries else []
+                if len(listed) < 3:
                     continue
-                limits = cut(probs)
-                score = (0 if limits is None else 2 if limits[1] else 1) + sum(probs.values()) - max(probs.values())
+                limits = cut(listed)
+                clear = 0 if limits is None else 1 + sum(limit is not None for limit in limits[1:])
+                score = clear + sum(p for _, p in listed[1:])
                 if best is None or score > best[0]:
-                    best = (score, prompt, probs)
+                    best = (score, prompt, listed)
             if best is None:
                 raise Unusable("the server lists no alternatives (top_logprobs) for the first token")
-            if max(best[2].values()) > 0.95:
+            if best[2][0][1] > 0.95:
                 raise Unusable(
                     "the first token is always the same, so there is nothing to compare; "
                     "try another --prompt or switch the model's thinking off"
@@ -170,70 +219,115 @@ def prepare(server: Server, prompts: tuple[str, ...]) -> tuple[str, int, dict[st
     raise Unusable(f"the server refuses logprobs: {error}")
 
 
-def draw(
-    server: Server, prompt: str, n: int, settings: Mapping[str, float], probs: Mapping[str, float]
-) -> Counter[str]:
-    """First tokens of n separate requests. An answer without any token counts as ''."""
-    by_text: dict[str, str] = {}
-    for token in probs:
-        if token.startswith('"'):
-            by_text.setdefault(plain(json.loads(token)), token)
+def contradicts(server: Server, listed: Listed, named: str) -> bool:
+    """Whether the logprobs named a token that is not the one in the answer.
 
-    def one(_: int) -> str:
-        entries, text = server.ask(prompt, 1, 1, **settings)
-        if not entries:
-            return ""
-        named, said = plain(entries[0]["token"]), plain(text)
-        if named == said or not said:
-            return name(entries[0])
-        # The logprobs name one token and the answer has another. The answer is what the user gets.
-        server.misnamed.append((name(entries[0]), json.dumps(text)))
-        return "" if "\ufffd" in said else by_text.get(said, json.dumps(text))
+    A name that differs from the text proves nothing: some servers write names in another way. It is proof if
+    one name came with several texts, or if the text is the name of another listed token.
+    """
+    texts = server.texts[named]
+    others = {plain(json.loads(other)) for other, _ in listed if other != named and other.startswith('"')}
+    own = plain(json.loads(named)) if named.startswith('"') else None
+    return len(texts) > 1 or any(text != own and text in others for text in texts)
+
+
+def draw(
+    server: Server, prompt: str, n: int, settings: Mapping[str, float], seeded: bool = False
+) -> list[tuple[str, str]]:
+    """Name and text of the first token of n separate requests. Both are '' if there was no token."""
+    numbers = random.Random(n)  # noqa: S311
+    seeds = [{"seed": numbers.getrandbits(31)} if seeded else {} for _ in range(n)]
+
+    def one(seed: Mapping[str, float]) -> tuple[str, str]:
+        entries, text = server.ask(prompt, 1, 1, **settings, **seed)
+        return (name(entries[0]), plain(text)) if entries else ("", "")
 
     with ThreadPoolExecutor(WORKERS) as pool:
-        return Counter(pool.map(one, range(n)))
+        drawn = list(pool.map(one, seeds))
+    for named, said in drawn:
+        if named and said:
+            server.texts.setdefault(named, Counter())[said] += 1
+    return drawn
 
 
-def judge(
-    probs: Mapping[str, float], counts: Counter[str], keep: int | None, temperature: float
-) -> tuple[str, dict[str, Any]]:
+def by_text(listed: Listed, drawn: list[tuple[str, str]]) -> tuple[Listed, Counter[str]]:
+    """Use the texts instead of the names, for a server whose names are wrong.
+
+    Only ASCII names can be compared with a text without knowing how the server writes the others. The rest
+    becomes "?", which is left out.
+    """
+
+    def label(text: str) -> str:
+        return json.dumps(text) if text.isascii() else "?"
+
+    names = [(label(plain(json.loads(n))) if n.startswith('"') else "?", p) for n, p in listed]
+    return names, Counter(label(said) if said else "" for _, said in drawn)
+
+
+def judge(listed: Listed, counts: Counter[str], keep: int | None, temperature: float) -> tuple[str, dict[str, Any]]:
     """Compare draws with the shares that the server's own logprobs imply."""
-    ranked = sorted(probs, key=lambda token: -probs[token])
-    kept = ranked[:keep]
-    n = counts.total() - counts[""]
     if counts[""] >= LEAST_EXPECTED:  # the model ended its answer, and the draw does not name that token
         return "unclear", {"note": f"{counts['']} answers came back without a token"}
-    outside = n - sum(counts[token] for token in kept) if keep else 0
-    shares = at_temperature({token: probs[token] for token in kept}, temperature)
+    kept, cut_off = listed[:keep], listed[keep:] if keep else []
+    # A name on both sides of the cut stands for two tokens, and a draw does not tell which one it was.
+    unknown = {"?"} | {n for n, _ in kept} & {n for n, _ in cut_off}
+    n = counts.total() - counts[""]
+    outside = sum(counts[name] for name in {name for name, _ in cut_off} - unknown)
+    usable = [(name, p) for name, p in kept if name not in unknown]
+    if not usable:
+        return "unclear", {"note": "the likeliest tokens cannot be told apart by name"}
+    shares = at_temperature(usable, temperature)
     p = fit(shares, counts)
     facts: dict[str, Any] = {"p": p, "ruled_out": outside, "draws": n}
+    names = list(dict.fromkeys(name for name, _ in listed if name not in unknown))
     facts["tokens"] = [
-        {"token": t, "expected": shares.get(t, 0.0), "drawn": counts[t] / n} for t in ranked[: (keep or 3) + 2]
+        {"token": t, "expected": shares.get(t, 0.0), "drawn": counts[t] / n} for t in names[: (keep or 3) + 2]
     ]
     # No listed or unlisted token is likelier than the first share, so n equal draws have at most this chance.
-    stuck = len(counts) == 1 and n > 0 and max(shares.values()) ** n < ALPHA
-    facts["always"] = next(iter(counts)) if stuck else None
-    if outside or stuck or (p is not None and p < ALPHA):
-        untouched = fit(at_temperature(probs, 1), counts)
-        facts["looks_ignored"] = untouched is not None and untouched >= ALPHA
+    drawn = [name for name in counts if counts[name]]
+    stuck = len(drawn) == 1 and drawn[0] not in unknown and max(shares.values()) ** n < ALPHA
+    facts["always"] = drawn[0] if stuck else None
+    if outside >= LEAST_EXPECTED or stuck or (p is not None and p < ALPHA):
+        untouched = fit(at_temperature([item for item in listed if item[0] not in unknown], 1), counts)
+        if untouched is not None and untouched >= ALPHA and (keep or temperature != 1):
+            return "IGNORED", facts
         return "WRONG", facts
+    if outside:
+        return "unclear", facts | {"note": f"{outside} draws are ruled out, too few to be sure"}
     # A server may stop at once, or draw mostly tokens it did not list. Then too little is left to judge.
-    if p is None or sum(counts[t] for t in kept) < n / 5:
+    if p is None or sum(counts[t] for t in shares) < n / 5:
         return "unclear", facts
     return "ok", facts
 
 
 def check_draws(
-    server: Server, prompt: str, probs: Mapping[str, float], n: int, setting: dict[str, float], keep: int | None
+    server: Server, prompt: str, listed: Listed, n: int, setting: dict[str, float], keep: int | None
 ) -> dict[str, Any]:
     result: dict[str, Any] = {"check": " ".join(f"{k}={v:g}" for k, v in setting.items())}
-    temperature = setting.get("temperature", 1)
+
+    def look(seeded: bool = False) -> tuple[str, dict[str, Any]]:
+        drawn = draw(server, prompt, n, setting, seeded)
+        names, counts = listed, Counter(named for named, _ in drawn)
+        if any(contradicts(server, listed, named) for named in server.texts):
+            names, counts = by_text(listed, drawn)
+        return judge(names, counts, keep, setting.get("temperature", 1))
+
     try:
-        verdict, facts = judge(probs, draw(server, prompt, n, setting, probs), keep, temperature)
-        if verdict == "WRONG":  # chance and a one-time hiccup do not repeat
-            verdict, facts = judge(probs, draw(server, prompt, n, setting, probs), keep, temperature)
-            if verdict != "WRONG":
-                return result | {"verdict": "unclear", "note": "wrong once, right when repeated"} | facts
+        verdict, facts = look()
+        if facts.get("always"):  # a frozen sampler, or a server started with a fixed seed? Other seeds may tell
+            try:
+                verdict, facts = look(seeded=True)
+                facts["seeds"] = "Other seeds in the requests did not help."
+            except Refused:
+                verdict, facts = look()
+                facts["seeds"] = "The server refuses a seed in the request."
+            if verdict not in FAULTY:
+                note = "every draw is the same token unless a seed is sent: a fixed seed, or a stuck sampler"
+                return result | facts | {"verdict": "unclear", "note": note}
+        elif verdict in FAULTY:  # chance and a one-time hiccup do not repeat
+            verdict, facts = look()
+            if verdict not in FAULTY:
+                return result | facts | {"verdict": "unclear", "note": "wrong once, not when repeated"}
     except Refused as refusal:
         return result | {"verdict": "refused", "note": str(refusal)}
     return result | {"verdict": verdict} | facts
@@ -254,7 +348,8 @@ def check_counts(server: Server, prompt: str, top: int) -> dict[str, Any]:
             for place, entry in enumerate(entries):
                 values: dict[str, float] = {}
                 for item in (entry, *entry["top_logprobs"]):  # of two tokens with the same text, the likelier one
-                    values[name(item)] = max(values.get(name(item), -math.inf), float(item["logprob"]))
+                    if item["logprob"] > -100:
+                        values[name(item)] = max(values.get(name(item), -math.inf), float(item["logprob"]))
                 for token, logprob in values.items():
                     seen.setdefault((place, token), {}).setdefault(count, []).append(logprob)
     # Only compare places where every answer had the same text before it.
@@ -286,32 +381,35 @@ def check_counts(server: Server, prompt: str, top: int) -> dict[str, Any]:
     return result
 
 
-def check_names(server: Server, draws: int) -> dict[str, Any]:
-    wrong = len(server.misnamed)
-    verdict = "WRONG" if wrong >= LEAST_EXPECTED else "unclear" if wrong else "ok"
-    result: dict[str, Any] = {"check": "logprob names", "verdict": verdict, "misnamed": wrong, "answers": draws}
-    return result | {"example": server.misnamed[0]} if wrong else result
+def check_names(server: Server, listed: Listed, answers: int) -> dict[str, Any]:
+    wrong = [
+        (named, said, times)
+        for named, texts in server.texts.items()
+        if contradicts(server, listed, named)
+        for said, times in texts.items()
+        if json.dumps(said) != named and not (named.startswith('"') and plain(json.loads(named)) == said)
+    ]
+    misnamed = sum(times for _, _, times in wrong)
+    verdict = "WRONG" if misnamed >= LEAST_EXPECTED else "unclear" if wrong else "ok"
+    result: dict[str, Any] = {"check": "logprob names", "verdict": verdict, "misnamed": misnamed, "answers": answers}
+    return result | {"example": [wrong[0][0], json.dumps(wrong[0][1])]} if wrong else result
 
 
 def run(server: Server, prompts: tuple[str, ...], n: int) -> dict[str, Any]:
-    prompt, top, probs = prepare(server, prompts)
+    prompt, top, listed = prepare(server, prompts)
     checks = [check_counts(server, prompt, top)]
     settings: list[tuple[dict[str, float], int | None]] = [({"temperature": t}, None) for t in (1, 0.5, 1.5)]
-    chosen = cut(probs)
-    if chosen:
-        # Three ways to ask for the same tokens.
-        keep, top_p = chosen
-        ranked = sorted(probs.values(), reverse=True)
-        min_p = round(math.sqrt(ranked[keep - 1] * ranked[keep]) / ranked[0], 3)
-        settings += [({"top_k": keep}, keep), ({"min_p": min_p}, keep)]
-        if top_p:
-            settings.append(({"top_p": top_p}, keep))
+    keep, min_p, top_p = cut(listed) or (None, None, None)
+    # Three ways to ask for the same tokens.
+    limits = {"top_k": keep, "min_p": min_p, "top_p": top_p}
+    settings += [({setting: limit}, keep) for setting, limit in limits.items() if limit is not None]
     before = server.requests
-    checks += [check_draws(server, prompt, probs, n, setting, kept) for setting, kept in settings]
-    checks.insert(1, check_names(server, server.requests - before))
-    for untested in ("top_k", "min_p", "top_p") if not chosen else () if chosen[1] else ("top_p",):
-        note = "no clear gap between the likeliest tokens; try --prompt"
-        checks.append({"check": untested, "verdict": "unclear", "note": note})
+    checks += [check_draws(server, prompt, listed, n, setting, kept) for setting, kept in settings]
+    checks.insert(1, check_names(server, listed, server.requests - before))
+    for setting, limit in limits.items():
+        if limit is None:
+            note = "no clear gap between the likeliest tokens; try --prompt"
+            checks.append({"check": setting, "verdict": "unclear", "note": note})
     return {
         "url": server.url,
         "model": server.model,
@@ -331,30 +429,35 @@ def explain(check: Mapping[str, Any]) -> tuple[str, list[str]]:
         return "a logprob changes with the number you ask for", [f"token {check['place']}, {check['token']}: {values}"]
     if "misnamed" in check:
         if check["verdict"] == "ok":
-            return "the logprobs name the token that is in the answer", []
+            return "nothing contradicts the token that the logprobs name", []
         named, said = check["example"]
         return (
             f"{check['misnamed']} of {check['answers']} answers differ from the token their logprobs name",
             [f"for example, the logprobs name {named} and the answer is {said}"],
         )
-    if "draws" not in check:
-        return str(check["note"]), []
+    if check["verdict"] not in FAULTY and "note" in check:
+        return safe(check["note"]), []
     p = check.get("p")
     fits = "" if p is None else f" (p = {p:.2g})" if p >= 1e-20 else " (p < 1e-20)"
-    if check["verdict"] != "WRONG":
-        note = check.get("note", "too few draws are tokens that the logprobs list")
-        return (f"{check['draws']} draws fit the logprobs{fits}" if check["verdict"] == "ok" else note), []
+    if check["verdict"] == "ok":
+        return f"{check['draws']} draws fit the logprobs{fits}", []
+    if check["verdict"] == "unclear":
+        return "too few draws are tokens that the logprobs list", []
     if token := check["always"]:
         share = next((f"{t['expected']:.0%}" for t in check["tokens"] if t["token"] == token), "rare")
-        return f"all {check['draws']} draws are the same token, {token[:13]} (should be {share})", []
+        return f"all {check['draws']} draws are the same token, {token[:13]} (should be {share})", [
+            f"{check['seeds']} A fixed seed on the server can also cause this."
+        ]
     if check["ruled_out"]:
         line = f"{check['ruled_out']} of {check['draws']} draws are tokens this setting rules out"
     else:
         line = f"{check['draws']} draws do not fit the logprobs{fits}"
     rows = [f"{'token':<14}{'should be':>10}{'drawn':>8}"]
     rows += [f"{t['token'][:13]:<14}{t['expected']:>10.0%}{t['drawn']:>8.0%}" for t in check["tokens"]]
-    if check["looks_ignored"] and check["check"] != "temperature=1":
-        rows.append("It looks ignored: the draws fit the request without it.")
+    if check["verdict"] == "IGNORED":
+        rows.append("The draws fit the request without this setting. Does the server support it?")
+    else:
+        rows.append("A penalty or another default of the server can also cause this.")
     return line, rows
 
 
@@ -362,7 +465,7 @@ def report(result: Mapping[str, Any], color: bool) -> str:
     def paint(text: str, code: str) -> str:
         return f"\033[{code}m{text}\033[0m" if color else text
 
-    lines = [f"{ascii(result['model'])[1:-1]} at {result['url']}", f"prompt: {ascii(result['prompt'])[1:-1]}", ""]
+    lines = [f"{safe(result['model'])} at {safe(result['url'])}", f"prompt: {safe(result['prompt'])}", ""]
     for check in result["checks"]:
         line, more = explain(check)
         verdict = check["verdict"]
@@ -381,25 +484,47 @@ def draws(text: str) -> int:
     return n
 
 
+def seconds(text: str) -> float:
+    value = float(text)
+    if not 0 < value <= 86400:
+        raise argparse.ArgumentTypeError("must be more than 0 and at most 86400")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="samewise", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="samewise",
+        description="Does your LLM server sample the way you asked? "
+        "A run sends 1,822 to 3,622 requests. Do not use it on a server that bills you for them.",
+    )
     parser.add_argument("url", help="address of the server, for example http://127.0.0.1:8080")
     parser.add_argument("--model", help="default: the first one the server lists")
     parser.add_argument("--prompt", help="ask this instead of the built-in prompts")
     parser.add_argument("--draws", type=draws, default=300, help="requests for each setting (default: 300)")
-    parser.add_argument("--timeout", type=float, default=120, help="seconds for one request (default: 120)")
+    parser.add_argument("--timeout", type=seconds, default=120, help="seconds for one request (default: 120)")
+    parser.add_argument("--remote", action="store_true", help="allow a public address, which may cost money")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
     try:
-        server = Server(args.url, args.model, args.timeout)
+        url = args.url if "://" in args.url else f"http://{args.url}"
+        if not is_near(host_of(url)) and not args.remote:
+            # 22 to prepare, and 6 settings with 1 or 2 sets of draws. Servers that refuse a setting get a few more.
+            raise Unusable(
+                f"this is a public address, and a run sends {22 + 6 * args.draws} to {22 + 12 * args.draws} requests, "
+                "which may cost money; add --remote if that is what you want"
+            )
+        server = Server(url, args.model, args.timeout)
         result = run(server, (args.prompt,) if args.prompt else PROMPTS, args.draws)
     except (Unusable, Refused) as error:
-        print(f"samewise: {error}", file=sys.stderr)
+        print(f"samewise: {safe(error)}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
+    except Exception as error:  # exit code 1 means a fault in the server, so a fault in here must not use it
+        print(f"samewise: unexpected {type(error).__name__}: {safe(error)}", file=sys.stderr)
+        return 2
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     print(json.dumps(result, indent=2) if args.json else report(result, color))
     verdicts = {check["verdict"] for check in result["checks"]}
-    return 1 if "WRONG" in verdicts else 0 if "ok" in verdicts else 2
+    return 1 if verdicts & set(FAULTY) else 0 if "ok" in verdicts else 2

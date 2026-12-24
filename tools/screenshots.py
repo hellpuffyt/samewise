@@ -2,7 +2,7 @@
 
 pip install pillow==12.0.0
 python tools/screenshots.py ollama http://127.0.0.1:11434          # macOS: uses the system font Menlo
-python tools/screenshots.py ollama http://127.0.0.1:11434 --social  # and the social preview
+python tools/screenshots.py frozen http://127.0.0.1:8080 --social   # and the social preview
 
 Every line in a picture is what the program printed in that run. docs/images/README.md says which servers ran.
 """
@@ -84,11 +84,10 @@ def main():
     for theme in THEMES:
         draw(lines, theme).save(IMAGES / f"{label}-{theme}.png", optimize=True)
     if social:
-        heading = ("samewise", "Does your local LLM server sample the way you asked?")
-        # The command, the first fault with its table, and the last line. The whole run is in the other pictures.
-        first = next(i for i, line in enumerate(lines) if "WRONG" in line)
-        after = next(i for i in range(first + 1, len(lines)) if "looks ignored" in lines[i])
-        image = draw([lines[0], "", *lines[first : after + 1], "", lines[-1]], "dark", (2560, 1280), heading, 3)
+        heading = ("samewise", "Does your LLM server sample the way you asked? Here: mlx-lm 0.31.3, fixed since.")
+        # The command, the settings that are wrong, and the last line. The whole run is in the other pictures.
+        faults = [line for line in lines if "WRONG" in line and "draws are the same token" in line]
+        image = draw([lines[0], "", *faults, "", lines[-1]], "dark", (2560, 1280), heading, 3)
         image.resize((1280, 640), Image.Resampling.LANCZOS).save(IMAGES / "social-preview.png", optimize=True)
 
 
