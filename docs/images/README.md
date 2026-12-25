@@ -24,5 +24,8 @@ python -m mlx_lm server --model mlx-community/SmolLM-135M-Instruct-4bit --port 8
 `social-preview.png` shows a part of that run: the command, the settings that are wrong and the last line. The
 two lines at the top are not output.
 
+In `ollama-*.png` both ignored settings show the same 111 draws. That is no mistake: the second set of draws sends the
+same list of seeds for every setting, and Ollama uses the seeds.
+
 Models: Qwen2.5 0.5B Instruct and SmolLM 135M Instruct, both under the Apache 2.0 licence. No model is part of
 this repository.

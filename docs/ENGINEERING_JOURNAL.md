@@ -89,17 +89,17 @@ Real servers, one Apple silicon Mac:
 | mlx-lm 0.31.3, mlx 0.32.0 | SmolLM 135M | 2 runs: the same token in all 300 draws, for all 5 settings tested |
 | mlx-lm 0.32.2, mlx 0.33.0 | SmolLM 135M | 1 run: sampler `ok`; logprobs name the wrong token |
 
-All of these were made after the review in section 7; one message and the crash guard changed later. Ollama's source for 0.40.25, the
+The llama-server and Ollama runs were made with the code of commit `2754814`, the mlx-lm runs before section 8. Ollama's source for 0.40.25, the
 newest release that day, still has no `top_k` or `min_p` in its OpenAI request; that version was not run.
 
 Tests:
 
 ```text
-At d880f20, on a busy machine:
-macOS 27, Python 3.10    90 passed in 134.30s
-macOS 27, Python 3.12    90 passed in 89.91s
-macOS 27, Python 3.14    90 passed in 108.09s
-Debian container on Linux 6.8 (arm64), Python 3.12    90 passed in 279.00s
+At 2754814, in five groups one after the other:
+macOS 27, Python 3.10    118 passed
+macOS 27, Python 3.12    118 passed
+macOS 27, Python 3.14    118 passed
+Debian container on Linux 6.8 (arm64), Python 3.12    118 passed
 ```
 
 Before the review, to see whether the tests notice, seven protections were removed one at a time in a copy: the `top_p` placement, the

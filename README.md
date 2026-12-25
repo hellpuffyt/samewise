@@ -47,7 +47,7 @@ samewise http://127.0.0.1:11434    # Ollama
 ```
 
 A run sends about 1,800 requests of one token each, and up to 3,600 if it has to look twice. With a 0.5B model
-on a busy laptop that took 24 to 43 seconds. **Do not point it at an API that bills you per request.** For a public address you have to add `--remote`.
+on a busy laptop that took 19 to 43 seconds. **Do not point it at an API that bills you per request.** For a public address you have to add `--remote`.
 
 | Option | Meaning |
 |---|---|
@@ -80,7 +80,7 @@ If the server wants a key, put it in the environment variable `SAMEWISE_API_KEY`
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ollama-dark.png">
-  <img src="docs/images/ollama-light.png" width="890" alt="samewise run against Ollama. Temperature 1, 0.5 and 1.5 and top_p are ok. top_k=2 is IGNORED: 106 of 300 draws are tokens this setting rules out. min_p=0.268 is IGNORED: 97 of 300 draws. Both say: the draws fit the request without this setting. Does the server support it?">
+  <img src="docs/images/ollama-light.png" width="890" alt="samewise run against Ollama. Temperature 1, 0.5 and 1.5 and top_p are ok. top_k=2 is IGNORED: 111 of 300 draws are tokens this setting rules out. min_p=0.268 is IGNORED: also 111 of 300 draws. Both say: the draws fit the request without this setting. Does the server support it?">
 </picture>
 
 Ollama never promised these two. Its [list of supported fields](https://docs.ollama.com/api/openai-compatibility) for
